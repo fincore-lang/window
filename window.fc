@@ -1,0 +1,270 @@
+// Package window provides a zero-SDL3 cross-platform native window, input,
+// gamepad, and Vulkan surface layer for FinCore.
+//
+// Backends:
+//   - Linux:   Native Wayland (libwayland-client + xdg-shell) with automatic
+//              fallback to native X11/XCB (libxcb), plus /dev/input/js0 gamepad.
+//              Set FINC_X11=1 to force the X11/XCB backend on Wayland desktops.
+//   - Windows: Native Win32 (user32.dll + kernel32.dll) + XInput (xinput1_4.dll)
+//              gamepad + VK_KHR_win32_surface.
+package window
+
+const (
+	BackendNone    u32 = 0
+	BackendWayland u32 = 1
+	BackendX11     u32 = 2
+	BackendWin32   u32 = 3
+)
+
+const (
+	EventNone       u32 = 0
+	EventQuit       u32 = 1
+	EventKeyDown    u32 = 2
+	EventKeyUp      u32 = 3
+	EventResize     u32 = 4
+	EventButtonDown u32 = 5
+	EventButtonUp   u32 = 6
+)
+
+const (
+	KeyUnknown u32 = 0
+	KeyEscape  u32 = 1
+	KeyEnter   u32 = 2
+	KeySpace   u32 = 3
+	KeyTab     u32 = 4
+	KeyBacksp  u32 = 5
+	KeyLeft    u32 = 6
+	KeyRight   u32 = 7
+	KeyUp      u32 = 8
+	KeyDown    u32 = 9
+
+	KeyA u32 = 10
+	KeyB u32 = 11
+	KeyC u32 = 12
+	KeyD u32 = 13
+	KeyE u32 = 14
+	KeyF u32 = 15
+	KeyG u32 = 16
+	KeyH u32 = 17
+	KeyI u32 = 18
+	KeyJ u32 = 19
+	KeyK u32 = 20
+	KeyL u32 = 21
+	KeyM u32 = 22
+	KeyN u32 = 23
+	KeyO u32 = 24
+	KeyP u32 = 25
+	KeyQ u32 = 26
+	KeyR u32 = 27
+	KeyS u32 = 28
+	KeyT u32 = 29
+	KeyU u32 = 30
+	KeyV u32 = 31
+	KeyW u32 = 32
+	KeyX u32 = 33
+	KeyY u32 = 34
+	KeyZ u32 = 35
+
+	Key0 u32 = 36
+	Key1 u32 = 37
+	Key2 u32 = 38
+	Key3 u32 = 39
+	Key4 u32 = 40
+	Key5 u32 = 41
+	Key6 u32 = 42
+	Key7 u32 = 43
+	Key8 u32 = 44
+	Key9 u32 = 45
+)
+
+const (
+	PadNone  u32 = 0
+	PadUp    u32 = 1
+	PadDown  u32 = 2
+	PadLeft  u32 = 3
+	PadRight u32 = 4
+	PadA     u32 = 5
+	PadB     u32 = 6
+	PadX     u32 = 7
+	PadY     u32 = 8
+	PadLB    u32 = 9
+	PadRB    u32 = 10
+	PadStart u32 = 11
+	PadBack  u32 = 12
+)
+
+type Event struct {
+	Kind   u32
+	Key    u32
+	Width  u32
+	Height u32
+	Repeat bool
+}
+
+const eventQueueCap usize = 128
+
+type eventQueue struct {
+	buf   [128]Event
+	head  usize
+	count usize
+}
+
+func (q *eventQueue) push(ev Event) {
+	if q.count >= eventQueueCap {
+		// Drop oldest event to keep ring buffer bounded
+		q.head = (q.head + 1) % eventQueueCap
+		q.count--
+	}
+	idx := (q.head + q.count) % eventQueueCap
+	q.buf[idx] = ev
+	q.count++
+}
+
+func (q *eventQueue) pop(out *Event) bool {
+	if q.count == 0 {
+		return false
+	}
+	*out = q.buf[q.head]
+	q.head = (q.head + 1) % eventQueueCap
+	q.count--
+	return true
+}
+
+func (q const *eventQueue) empty() bool {
+	return q.count == 0
+}
+
+// evdevToKey converts a Linux evdev keycode (used by both Wayland wl_keyboard
+// and X11 XKB keycode - 8) into a portable Key* constant.
+func evdevToKey(code u32) u32 {
+	if code == 1 {
+		return KeyEscape
+	}
+	if code == 28 || code == 96 {
+		return KeyEnter
+	}
+	if code == 57 {
+		return KeySpace
+	}
+	if code == 15 {
+		return KeyTab
+	}
+	if code == 14 {
+		return KeyBacksp
+	}
+	if code == 105 {
+		return KeyLeft
+	}
+	if code == 106 {
+		return KeyRight
+	}
+	if code == 103 {
+		return KeyUp
+	}
+	if code == 108 {
+		return KeyDown
+	}
+	// Number row: 1..9 (2..10), 0 (11)
+	if code >= 2 && code <= 10 {
+		return Key1 + (code - 2)
+	}
+	if code == 11 {
+		return Key0
+	}
+	// QWERTY top row: 16..25
+	if code == 16 {
+		return KeyQ
+	}
+	if code == 17 {
+		return KeyW
+	}
+	if code == 18 {
+		return KeyE
+	}
+	if code == 19 {
+		return KeyR
+	}
+	if code == 20 {
+		return KeyT
+	}
+	if code == 21 {
+		return KeyY
+	}
+	if code == 22 {
+		return KeyU
+	}
+	if code == 23 {
+		return KeyI
+	}
+	if code == 24 {
+		return KeyO
+	}
+	if code == 25 {
+		return KeyP
+	}
+	// Home row: 30..38
+	if code == 30 {
+		return KeyA
+	}
+	if code == 31 {
+		return KeyS
+	}
+	if code == 32 {
+		return KeyD
+	}
+	if code == 33 {
+		return KeyF
+	}
+	if code == 34 {
+		return KeyG
+	}
+	if code == 35 {
+		return KeyH
+	}
+	if code == 36 {
+		return KeyJ
+	}
+	if code == 37 {
+		return KeyK
+	}
+	if code == 38 {
+		return KeyL
+	}
+	// Bottom row: 44..50
+	if code == 44 {
+		return KeyZ
+	}
+	if code == 45 {
+		return KeyX
+	}
+	if code == 46 {
+		return KeyC
+	}
+	if code == 47 {
+		return KeyV
+	}
+	if code == 48 {
+		return KeyB
+	}
+	if code == 49 {
+		return KeyN
+	}
+	if code == 50 {
+		return KeyM
+	}
+	return KeyUnknown
+}
+
+// BackendName returns a human-readable ASCII name for a Backend* constant.
+func BackendName(b u32) string {
+	if b == BackendWayland {
+		return "wayland"
+	}
+	if b == BackendX11 {
+		return "x11"
+	}
+	if b == BackendWin32 {
+		return "win32"
+	}
+	return "none"
+}

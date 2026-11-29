@@ -1,0 +1,414 @@
+// Native Windows Win32 + XInput Gamepad + Vulkan Surface backend — ZERO SDL3.dll!
+// Imports only standard Windows system DLLs: user32.dll, kernel32.dll,
+// xinput1_4.dll, and vulkan-1.dll.
+package window
+
+const (
+	wsOverlappedWindow u32 = 0x00CF0000
+	wsVisible          u32 = 0x10000000
+	cwUseDefault       i32 = -2147483648
+	csOwnDCVH          u32 = 0x0023
+	idcArrow           u64 = 32512
+	pmRemove           u32 = 1
+	swShow             i32 = 5
+
+	wmQuit    u32 = 0x0012
+	wmKeyDown u32 = 0x0100
+	wmKeyUp   u32 = 0x0101
+
+	vkStructureTypeWin32SurfaceCI u32 = 1000009000
+
+	xinputDeadzone i16 = 16000
+)
+
+// Exact Microsoft x64 ABI WNDCLASSEXA (80 bytes)
+type wndClassExA struct {
+	cbSize        u32
+	style         u32
+	lpfnWndProc   u64
+	cbClsExtra    i32
+	cbWndExtra    i32
+	hInstance     u64
+	hIcon         u64
+	hCursor       u64
+	hbrBackground u64
+	lpszMenuName  u64
+	lpszClassName u64
+	hIconSm       u64
+}
+
+// Exact Microsoft x64 ABI RECT (16 bytes)
+type winRect struct {
+	left   i32
+	top    i32
+	right  i32
+	bottom i32
+}
+
+// Exact Microsoft x64 ABI MSG (48 bytes)
+type winMsg struct {
+	hwnd    u64
+	message u32
+	_pad0   u32
+	wParam  u64
+	lParam  i64
+	time    u32
+	ptX     i32
+	ptY     i32
+	_pad1   u32
+}
+
+// Exact Microsoft x64 ABI XINPUT_STATE (16 bytes)
+type xinputState struct {
+	packetNumber u32
+	buttons      u16
+	leftTrigger  u8
+	rightTrigger u8
+	thumbLX      i16
+	thumbLY      i16
+	thumbRX      i16
+	thumbRY      i16
+}
+
+type vkWin32SurfaceCreateInfoKHR struct {
+	sType     u32
+	_pad0     u32
+	pNext     u64
+	flags     u32
+	_pad1     u32
+	hinstance u64
+	hwnd      u64
+}
+
+extern "kernel32$GetModuleHandleA" func winGetModuleHandle(name u64) u64
+extern "kernel32$GetProcAddress" func winGetProcAddress(hmod u64, procName u64) u64
+extern "user32$LoadCursorA" func winLoadCursor(hinst u64, cursorID u64) u64
+extern "user32$RegisterClassExA" func winRegisterClassEx(wc *wndClassExA) u16
+extern "user32$AdjustWindowRect" func winAdjustWindowRect(rc *winRect, style u32, hasMenu i32) i32
+extern "user32$CreateWindowExA" func winCreateWindowEx(
+	exStyle u32,
+	className u64,
+	windowName u64,
+	style u32,
+	x i32,
+	y i32,
+	w i32,
+	h i32,
+	parent u64,
+	menu u64,
+	hinst u64,
+	param u64,
+) u64
+extern "user32$ShowWindow" func winShowWindow(hwnd u64, cmd i32) i32
+extern "user32$DestroyWindow" func winDestroyWindow(hwnd u64) i32
+extern "user32$IsWindow" func winIsWindow(hwnd u64) i32
+extern "user32$GetClientRect" func winGetClientRect(hwnd u64, rc *winRect) i32
+extern "user32$PeekMessageA" func winPeekMessage(msg *winMsg, hwnd u64, minMsg u32, maxMsg u32, remove u32) i32
+extern "user32$TranslateMessage" func winTranslateMessage(msg *winMsg) i32
+extern "user32$DispatchMessageA" func winDispatchMessage(msg *winMsg) i64
+
+extern "xinput1_4$XInputGetState" func xinputGetState(userIndex u32, state *xinputState) u32
+
+extern "vkCreateWin32SurfaceKHR" func vkCreateWin32SurfaceKHR(instance u64, pCreateInfo *vkWin32SurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32
+extern "vkDestroySurfaceKHR" func vkDestroySurfaceKHR(instance u64, surface u64, pAllocator u64)
+
+var winVkExtNames [2]u64
+
+func vkToKey(vk u64) u32 {
+	if vk == 0x1B {
+		return KeyEscape
+	}
+	if vk == 0x0D {
+		return KeyEnter
+	}
+	if vk == 0x20 {
+		return KeySpace
+	}
+	if vk == 0x09 {
+		return KeyTab
+	}
+	if vk == 0x08 {
+		return KeyBacksp
+	}
+	if vk == 0x25 {
+		return KeyLeft
+	}
+	if vk == 0x26 {
+		return KeyUp
+	}
+	if vk == 0x27 {
+		return KeyRight
+	}
+	if vk == 0x28 {
+		return KeyDown
+	}
+	if vk >= 0x41 && vk <= 0x5A {
+		return KeyA + u32(vk-0x41)
+	}
+	if vk >= 0x30 && vk <= 0x39 {
+		return Key0 + u32(vk-0x30)
+	}
+	return KeyUnknown
+}
+
+type Window struct {
+	backend   u32
+	hwnd      u64
+	width     u32
+	height    u32
+	quitSent  bool
+	padIdx    u32
+	padActive bool
+	padRetry  u32
+	padMask   u16
+	queue     eventQueue
+}
+
+func (w *Window) Open(title string, width i32, height i32) bool with Div {
+	var titleBuf [256]byte
+	tlen := len(title)
+	if tlen > 255 {
+		tlen = 255
+	}
+	for i := usize(0); i < tlen; i++ {
+		titleBuf[i] = title[i]
+	}
+	titleBuf[tlen] = 0
+
+	unsafe {
+		hinst := winGetModuleHandle(0)
+		user32Mod := winGetModuleHandle(cstr("user32.dll"))
+		defProc := winGetProcAddress(user32Mod, cstr("DefWindowProcA"))
+		if defProc == 0 {
+			return false
+		}
+		clsName := cstr("FinCoreWindowClass")
+		wc := wndClassExA{
+			cbSize:        80,
+			style:         csOwnDCVH,
+			lpfnWndProc:   defProc,
+			hInstance:     hinst,
+			hCursor:       winLoadCursor(0, idcArrow),
+			lpszClassName: clsName,
+		}
+		_ = winRegisterClassEx(&wc)
+
+		rc := winRect{left: 0, top: 0, right: width, bottom: height}
+		_ = winAdjustWindowRect(&rc, wsOverlappedWindow, 0)
+		winW := rc.right - rc.left
+		winH := rc.bottom - rc.top
+
+		w.hwnd = winCreateWindowEx(
+			0,
+			clsName,
+			ptrAddr(&titleBuf[0]),
+			wsOverlappedWindow|wsVisible,
+			cwUseDefault,
+			cwUseDefault,
+			winW,
+			winH,
+			0,
+			0,
+			hinst,
+			0,
+		)
+		if w.hwnd == 0 {
+			return false
+		}
+		_ = winShowWindow(w.hwnd, swShow)
+		w.backend = BackendWin32
+		w.quitSent = false
+		w.padActive = false
+		w.padRetry = 0
+		w.padMask = 0
+		cw, ch := w.PixelSize()
+		w.width = cw
+		w.height = ch
+		return true
+	}
+}
+
+func (w *Window) Close() with Div {
+	unsafe {
+		if w.hwnd != 0 && winIsWindow(w.hwnd) != 0 {
+			_ = winDestroyWindow(w.hwnd)
+		}
+		w.hwnd = 0
+		w.backend = BackendNone
+	}
+}
+
+func (w *Window) Drop() with Div {
+	w.Close()
+}
+
+func (w const *Window) Backend() u32 {
+	return w.backend
+}
+
+func (w const *Window) PixelSize() (u32, u32) with Div {
+	var rc winRect
+	unsafe {
+		if w.hwnd != 0 {
+			_ = winGetClientRect(w.hwnd, &rc)
+		}
+	}
+	cw := rc.right - rc.left
+	ch := rc.bottom - rc.top
+	if cw < 0 {
+		cw = 0
+	}
+	if ch < 0 {
+		ch = 0
+	}
+	return u32(cw), u32(ch)
+}
+
+func emitXInputBit(q *eventQueue, prev u16, cur u16, bit u16, pad u32) {
+	wasDown := (prev & bit) != 0
+	isDown := (cur & bit) != 0
+	if isDown == wasDown {
+		return
+	}
+	if isDown {
+		q.push(Event{Kind: EventButtonDown, Key: pad})
+	} else {
+		q.push(Event{Kind: EventButtonUp, Key: pad})
+	}
+}
+
+func (w *Window) pollXInput() with Div {
+	var xs xinputState
+	got := false
+	unsafe {
+		if w.padActive {
+			if xinputGetState(w.padIdx, &xs) == 0 {
+				got = true
+			} else {
+				w.padActive = false
+			}
+		} else {
+			if w.padRetry == 0 {
+				for idx := u32(0); idx < 4; idx++ {
+					if xinputGetState(idx, &xs) == 0 {
+						w.padIdx = idx
+						w.padActive = true
+						got = true
+						break
+					}
+				}
+			}
+			w.padRetry++
+			if w.padRetry >= 90 {
+				w.padRetry = 0
+			}
+		}
+	}
+
+	var cur u16 = 0
+	if got {
+		cur = xs.buttons
+		if xs.thumbLX < -xinputDeadzone {
+			cur |= 0x0004 // D-Pad Left bit
+		}
+		if xs.thumbLX > xinputDeadzone {
+			cur |= 0x0008 // D-Pad Right bit
+		}
+		if xs.thumbLY > xinputDeadzone {
+			cur |= 0x0001 // D-Pad Up bit (XInput Y+ is up)
+		}
+		if xs.thumbLY < -xinputDeadzone {
+			cur |= 0x0002 // D-Pad Down bit
+		}
+	}
+
+	if cur != w.padMask {
+		prev := w.padMask
+		w.padMask = cur
+		emitXInputBit(&w.queue, prev, cur, 0x0001, PadUp)
+		emitXInputBit(&w.queue, prev, cur, 0x0002, PadDown)
+		emitXInputBit(&w.queue, prev, cur, 0x0004, PadLeft)
+		emitXInputBit(&w.queue, prev, cur, 0x0008, PadRight)
+		emitXInputBit(&w.queue, prev, cur, 0x0010, PadStart)
+		emitXInputBit(&w.queue, prev, cur, 0x0020, PadBack)
+		emitXInputBit(&w.queue, prev, cur, 0x0100, PadLB)
+		emitXInputBit(&w.queue, prev, cur, 0x0200, PadRB)
+		emitXInputBit(&w.queue, prev, cur, 0x1000, PadA)
+		emitXInputBit(&w.queue, prev, cur, 0x2000, PadB)
+		emitXInputBit(&w.queue, prev, cur, 0x4000, PadX)
+		emitXInputBit(&w.queue, prev, cur, 0x8000, PadY)
+	}
+}
+
+func (w *Window) PollEvent(out *Event) bool with Div {
+	if w.queue.pop(out) {
+		return true
+	}
+	unsafe {
+		var msg winMsg
+		for winPeekMessage(&msg, 0, 0, 0, pmRemove) != 0 {
+			if msg.message == wmQuit {
+				if !w.quitSent {
+					w.quitSent = true
+					w.queue.push(Event{Kind: EventQuit})
+				}
+			} else if msg.message == wmKeyDown {
+				k := vkToKey(msg.wParam)
+				if k != KeyUnknown {
+					rep := (msg.lParam & 0x40000000) != 0
+					w.queue.push(Event{Kind: EventKeyDown, Key: k, Repeat: rep})
+				}
+			} else if msg.message == wmKeyUp {
+				k := vkToKey(msg.wParam)
+				if k != KeyUnknown {
+					w.queue.push(Event{Kind: EventKeyUp, Key: k, Repeat: false})
+				}
+			}
+			_ = winTranslateMessage(&msg)
+			_ = winDispatchMessage(&msg)
+		}
+
+		if w.hwnd == 0 || winIsWindow(w.hwnd) == 0 {
+			if !w.quitSent {
+				w.quitSent = true
+				w.queue.push(Event{Kind: EventQuit})
+			}
+		} else {
+			cw, ch := w.PixelSize()
+			if cw > 0 && ch > 0 && (cw != w.width || ch != w.height) {
+				w.width = cw
+				w.height = ch
+				w.queue.push(Event{Kind: EventResize, Width: cw, Height: ch})
+			}
+		}
+	}
+	w.pollXInput()
+	return w.queue.pop(out)
+}
+
+func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
+	unsafe {
+		winVkExtNames[0] = cstr("VK_KHR_surface")
+		winVkExtNames[1] = cstr("VK_KHR_win32_surface")
+		*outCount = 2
+		return ptrAddr(&winVkExtNames[0])
+	}
+}
+
+func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Div {
+	unsafe {
+		hinst := winGetModuleHandle(0)
+		ci := vkWin32SurfaceCreateInfoKHR{
+			sType:     vkStructureTypeWin32SurfaceCI,
+			hinstance: hinst,
+			hwnd:      w.hwnd,
+		}
+		return vkCreateWin32SurfaceKHR(instance, &ci, 0, outSurface) == 0
+	}
+}
+
+func DestroyVulkanSurface(instance u64, surface u64) with Div {
+	unsafe {
+		vkDestroySurfaceKHR(instance, surface, 0)
+	}
+}

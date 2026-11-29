@@ -1,0 +1,199 @@
+// Linux gamepad backend via direct kernel joystick interface (/dev/input/js0).
+// Zero external libraries required (uses standard open/read/close/poll).
+package window
+
+const (
+	jsORdOnlyNonBlock i32 = 2048 // O_RDONLY (0) | O_NONBLOCK (0x800)
+	jsTypeButton      u8  = 1
+	jsTypeAxis        u8  = 2
+	jsTypeInit        u8  = 0x80
+	jsDeadzone        i16 = 16000
+	jsPollHupErr      i16 = 0x18 // POLLERR (0x08) | POLLHUP (0x10)
+)
+
+// Exact Linux struct js_event (8 bytes)
+type jsEvent struct {
+	time   u32
+	value  i16
+	kind   u8
+	number u8
+}
+
+// Exact Linux struct pollfd (8 bytes)
+type linuxPollFd struct {
+	fd      i32
+	events  i16
+	revents i16
+}
+
+extern "open" func cOpen(path u64, flags i32) i32
+extern "read" func cRead(fd i32, buf u64, count usize) i64
+extern "close" func cClose(fd i32) i32
+extern "poll" func cPoll(fds *linuxPollFd, nfds u64, timeout i32) i32
+
+type linuxGamepad struct {
+	fd         i32
+	retryTick  u32
+	axisLeft   bool
+	axisRight  bool
+	axisUp     bool
+	axisDown   bool
+	hatLeft    bool
+	hatRight   bool
+	hatUp      bool
+	hatDown    bool
+}
+
+func (g *linuxGamepad) init() {
+	g.fd = -1
+	g.retryTick = 0
+}
+
+func (g *linuxGamepad) close() with Div {
+	unsafe {
+		if g.fd >= 0 {
+			_ = cClose(g.fd)
+			g.fd = -1
+		}
+	}
+	g.axisLeft = false
+	g.axisRight = false
+	g.axisUp = false
+	g.axisDown = false
+	g.hatLeft = false
+	g.hatRight = false
+	g.hatUp = false
+	g.hatDown = false
+}
+
+func (g *linuxGamepad) tryOpen() with Div {
+	unsafe {
+		fd := cOpen(cstr("/dev/input/js0"), jsORdOnlyNonBlock)
+		if fd < 0 {
+			fd = cOpen(cstr("/dev/input/js1"), jsORdOnlyNonBlock)
+		}
+		if fd >= 0 {
+			g.fd = fd
+		}
+	}
+}
+
+func mapJsButton(num u8) u32 {
+	if num == 0 {
+		return PadA
+	}
+	if num == 1 {
+		return PadB
+	}
+	if num == 2 {
+		return PadX
+	}
+	if num == 3 {
+		return PadY
+	}
+	if num == 4 {
+		return PadLB
+	}
+	if num == 5 {
+		return PadRB
+	}
+	if num == 6 {
+		return PadBack
+	}
+	if num == 7 {
+		return PadStart
+	}
+	if num == 11 {
+		return PadLeft
+	}
+	if num == 12 {
+		return PadRight
+	}
+	if num == 13 {
+		return PadUp
+	}
+	if num == 14 {
+		return PadDown
+	}
+	return PadNone
+}
+
+func emitPadEdge(q *eventQueue, pad u32, prev *bool, now bool) {
+	if now == *prev {
+		return
+	}
+	*prev = now
+	if now {
+		q.push(Event{Kind: EventButtonDown, Key: pad})
+	} else {
+		q.push(Event{Kind: EventButtonUp, Key: pad})
+	}
+}
+
+func (g *linuxGamepad) poll(q *eventQueue) with Div {
+	if g.fd < 0 {
+		if g.retryTick == 0 {
+			g.tryOpen()
+		}
+		g.retryTick++
+		if g.retryTick >= 90 {
+			g.retryTick = 0
+		}
+		if g.fd < 0 {
+			return
+		}
+	}
+
+	unsafe {
+		pfd := linuxPollFd{fd: g.fd, events: 1, revents: 0}
+		pr := cPoll(&pfd, 1, 0)
+		if pr > 0 && (pfd.revents&jsPollHupErr) != 0 {
+			g.close()
+			return
+		}
+		if pr <= 0 {
+			return
+		}
+
+		var ev jsEvent
+		for iter := u32(0); iter < 64; iter++ {
+			n := cRead(g.fd, ptrAddr(&ev), 8)
+			if n != 8 {
+				break
+			}
+			isInit := (ev.kind & jsTypeInit) != 0
+			kind := ev.kind & 0x7F
+			if isInit {
+				continue
+			}
+			if kind == jsTypeButton {
+				pad := mapJsButton(ev.number)
+				if pad != PadNone {
+					if ev.value != 0 {
+						q.push(Event{Kind: EventButtonDown, Key: pad})
+					} else {
+						q.push(Event{Kind: EventButtonUp, Key: pad})
+					}
+				}
+			} else if kind == jsTypeAxis {
+				if ev.number == 0 {
+					// Left stick X
+					emitPadEdge(q, PadLeft, &g.axisLeft, ev.value < -jsDeadzone)
+					emitPadEdge(q, PadRight, &g.axisRight, ev.value > jsDeadzone)
+				} else if ev.number == 1 {
+					// Left stick Y
+					emitPadEdge(q, PadUp, &g.axisUp, ev.value < -jsDeadzone)
+					emitPadEdge(q, PadDown, &g.axisDown, ev.value > jsDeadzone)
+				} else if ev.number == 6 {
+					// D-Pad Hat X
+					emitPadEdge(q, PadLeft, &g.hatLeft, ev.value < -jsDeadzone)
+					emitPadEdge(q, PadRight, &g.hatRight, ev.value > jsDeadzone)
+				} else if ev.number == 7 {
+					// D-Pad Hat Y
+					emitPadEdge(q, PadUp, &g.hatUp, ev.value < -jsDeadzone)
+					emitPadEdge(q, PadDown, &g.hatDown, ev.value > jsDeadzone)
+				}
+			}
+		}
+	}
+}

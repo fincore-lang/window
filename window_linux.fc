@@ -1,0 +1,935 @@
+// Native Linux window & Vulkan surface backend — ZERO SDL3!
+// Auto-selects native Wayland (libwayland-client + xdg-shell) when WAYLAND_DISPLAY
+// is set, with automatic fallback to native X11/XCB (libxcb).
+// Set FINC_X11=1 in the environment to force X11/XCB.
+package window
+
+// ---------------------------------------------------------------------------
+// C / libc / Vulkan / Wayland / XCB Externs
+
+extern "getenv" func cGetenv(name u64) u64
+extern "strcmp" func cStrcmp(a u64, b u64) i32
+extern "free" func cFree(ptr u64)
+
+// Wayland client core (libwayland-client.so.0)
+extern "wl_display_connect" func wlDisplayConnect(name u64) u64
+extern "wl_display_disconnect" func wlDisplayDisconnect(dpy u64)
+extern "wl_display_roundtrip" func wlDisplayRoundtrip(dpy u64) i32
+extern "wl_display_dispatch_pending" func wlDisplayDispatchPending(dpy u64) i32
+extern "wl_display_flush" func wlDisplayFlush(dpy u64) i32
+extern "wl_display_prepare_read" func wlDisplayPrepareRead(dpy u64) i32
+extern "wl_display_read_events" func wlDisplayReadEvents(dpy u64) i32
+extern "wl_display_cancel_read" func wlDisplayCancelRead(dpy u64)
+extern "wl_display_get_fd" func wlDisplayGetFd(dpy u64) i32
+extern "wl_proxy_add_dispatcher" func wlProxyAddDispatcher(proxy u64, dispatcher u64, impl u64, data u64) i32
+extern "wl_proxy_marshal_array_flags" func wlProxyMarshalArrayFlags(proxy u64, opcode u32, iface u64, version u32, flags u32, args u64) u64
+extern "wl_proxy_destroy" func wlProxyDestroy(proxy u64)
+
+// X11 / XCB (libxcb.so.1)
+extern "xcb_connect" func xcbConnect(displayName u64, screenOut u64) u64
+extern "xcb_connection_has_error" func xcbConnectionHasError(conn u64) i32
+extern "xcb_disconnect" func xcbDisconnect(conn u64)
+extern "xcb_get_setup" func xcbGetSetup(conn u64) u64
+extern "xcb_setup_roots_iterator" func xcbSetupRootsIter(setup u64) *xcbScreen
+extern "xcb_generate_id" func xcbGenerateId(conn u64) u32
+extern "xcb_create_window" func xcbCreateWindow(
+	conn u64,
+	depth u8,
+	wid u32,
+	parent u32,
+	x i16,
+	y i16,
+	w u16,
+	h u16,
+	borderW u16,
+	winClass u16,
+	visual u32,
+	valueMask u32,
+	valueList u64,
+) u32
+extern "xcb_map_window" func xcbMapWindow(conn u64, wid u32) u32
+extern "xcb_destroy_window" func xcbDestroyWindow(conn u64, wid u32) u32
+extern "xcb_flush" func xcbFlush(conn u64) i32
+extern "xcb_poll_for_event" func xcbPollForEvent(conn u64) *xcbGenericEvent
+extern "xcb_intern_atom" func xcbInternAtom(conn u64, onlyIfExists u8, nameLen u16, name u64) u32
+extern "xcb_intern_atom_reply" func xcbInternAtomReply(conn u64, cookie u32, errOut u64) *xcbAtomReply
+extern "xcb_change_property" func xcbChangeProperty(
+	conn u64,
+	mode u8,
+	wid u32,
+	prop u32,
+	typ u32,
+	format u8,
+	dataLen u32,
+	data u64,
+) u32
+
+// Vulkan surface creation (libvulkan.so.1)
+const (
+	vkStructureTypeXcbSurfaceCI     u32 = 1000005000
+	vkStructureTypeWaylandSurfaceCI u32 = 1000006000
+)
+
+type vkWaylandSurfaceCreateInfoKHR struct {
+	sType   u32
+	_pad0   u32
+	pNext   u64
+	flags   u32
+	_pad1   u32
+	display u64
+	surface u64
+}
+
+type vkXcbSurfaceCreateInfoKHR struct {
+	sType      u32
+	_pad0      u32
+	pNext      u64
+	flags      u32
+	_pad1      u32
+	connection u64
+	window     u32
+	_pad2      u32
+}
+
+extern "vkCreateWaylandSurfaceKHR" func vkCreateWaylandSurfaceKHR(instance u64, pCreateInfo *vkWaylandSurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32
+extern "vkCreateXcbSurfaceKHR" func vkCreateXcbSurfaceKHR(instance u64, pCreateInfo *vkXcbSurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32
+extern "vkDestroySurfaceKHR" func vkDestroySurfaceKHR(instance u64, surface u64, pAllocator u64)
+
+// ---------------------------------------------------------------------------
+// Wayland C ABI Protocol Descriptors (wayland-util.h + xdg-shell)
+
+const wlMarshalFlagDestroy u32 = 1
+
+type wlMessage struct {
+	name      u64
+	signature u64
+	types     u64
+}
+
+type wlInterface struct {
+	name        u64
+	version     i32
+	methodCount i32
+	methods     u64
+	eventCount  i32
+	_pad        u32
+	events      u64
+}
+
+var (
+	wlIfacesReady bool
+	wlNullTypes   [8]u64
+	emptyCStrBuf  [1]byte
+
+	wlTypesSurface       [1]u64
+	wlTypesKeyboard      [1]u64
+	wlTypesEnter         [3]u64
+	wlTypesLeave         [2]u64
+	wlTypesGetXdgSurface [2]u64
+	wlTypesGetToplevel   [1]u64
+
+	wlRegistryMethods   [1]wlMessage
+	wlRegistryEvents    [2]wlMessage
+	wlCompositorMethods [2]wlMessage
+	wlSurfaceMethods    [7]wlMessage
+	wlSurfaceEvents     [4]wlMessage
+	wlSeatMethods       [4]wlMessage
+	wlSeatEvents        [2]wlMessage
+	wlKeyboardMethods   [1]wlMessage
+	wlKeyboardEvents    [6]wlMessage
+	xdgWmBaseMethods    [4]wlMessage
+	xdgWmBaseEvents     [1]wlMessage
+	xdgSurfaceMethods   [5]wlMessage
+	xdgSurfaceEvents    [1]wlMessage
+	xdgToplevelMethods  [4]wlMessage
+	xdgToplevelEvents   [4]wlMessage
+
+	wlRegistryIface   wlInterface
+	wlCompositorIface wlInterface
+	wlSurfaceIface    wlInterface
+	wlSeatIface       wlInterface
+	wlKeyboardIface   wlInterface
+	xdgWmBaseIface    wlInterface
+	xdgSurfaceIface   wlInterface
+	xdgToplevelIface  wlInterface
+
+	linuxVkExtNames [2]u64
+)
+
+func initWlInterfaces() with Div {
+	if wlIfacesReady {
+		return
+	}
+	unsafe {
+		nullT := ptrAddr(&wlNullTypes[0])
+		emptySig := ptrAddr(&emptyCStrBuf[0])
+
+		wlTypesSurface[0] = ptrAddr(&wlSurfaceIface)
+		wlTypesKeyboard[0] = ptrAddr(&wlKeyboardIface)
+		wlTypesEnter[0] = 0
+		wlTypesEnter[1] = ptrAddr(&wlSurfaceIface)
+		wlTypesEnter[2] = 0
+		wlTypesLeave[0] = 0
+		wlTypesLeave[1] = ptrAddr(&wlSurfaceIface)
+		wlTypesGetXdgSurface[0] = ptrAddr(&xdgSurfaceIface)
+		wlTypesGetXdgSurface[1] = ptrAddr(&wlSurfaceIface)
+		wlTypesGetToplevel[0] = ptrAddr(&xdgToplevelIface)
+
+		// wl_registry
+		wlRegistryMethods[0] = wlMessage{name: cstr("bind"), signature: cstr("usun"), types: nullT}
+		wlRegistryEvents[0] = wlMessage{name: cstr("global"), signature: cstr("usu"), types: nullT}
+		wlRegistryEvents[1] = wlMessage{name: cstr("global_remove"), signature: cstr("u"), types: nullT}
+		wlRegistryIface = wlInterface{
+			name:        cstr("wl_registry"),
+			version:     1,
+			methodCount: 1,
+			methods:     ptrAddr(&wlRegistryMethods[0]),
+			eventCount:  2,
+			events:      ptrAddr(&wlRegistryEvents[0]),
+		}
+
+		// wl_compositor
+		wlCompositorMethods[0] = wlMessage{name: cstr("create_surface"), signature: cstr("n"), types: ptrAddr(&wlTypesSurface[0])}
+		wlCompositorMethods[1] = wlMessage{name: cstr("create_region"), signature: cstr("n"), types: nullT}
+		wlCompositorIface = wlInterface{
+			name:        cstr("wl_compositor"),
+			version:     4,
+			methodCount: 2,
+			methods:     ptrAddr(&wlCompositorMethods[0]),
+			eventCount:  0,
+			events:      0,
+		}
+
+		// wl_surface
+		wlSurfaceMethods[0] = wlMessage{name: cstr("destroy"), signature: emptySig, types: nullT}
+		wlSurfaceMethods[1] = wlMessage{name: cstr("attach"), signature: cstr("?oii"), types: nullT}
+		wlSurfaceMethods[2] = wlMessage{name: cstr("damage"), signature: cstr("iiii"), types: nullT}
+		wlSurfaceMethods[3] = wlMessage{name: cstr("frame"), signature: cstr("n"), types: nullT}
+		wlSurfaceMethods[4] = wlMessage{name: cstr("set_opaque_region"), signature: cstr("?o"), types: nullT}
+		wlSurfaceMethods[5] = wlMessage{name: cstr("set_input_region"), signature: cstr("?o"), types: nullT}
+		wlSurfaceMethods[6] = wlMessage{name: cstr("commit"), signature: emptySig, types: nullT}
+		wlSurfaceEvents[0] = wlMessage{name: cstr("enter"), signature: cstr("o"), types: nullT}
+		wlSurfaceEvents[1] = wlMessage{name: cstr("leave"), signature: cstr("o"), types: nullT}
+		wlSurfaceEvents[2] = wlMessage{name: cstr("preferred_buffer_scale"), signature: cstr("i"), types: nullT}
+		wlSurfaceEvents[3] = wlMessage{name: cstr("preferred_buffer_transform"), signature: cstr("u"), types: nullT}
+		wlSurfaceIface = wlInterface{
+			name:        cstr("wl_surface"),
+			version:     4,
+			methodCount: 7,
+			methods:     ptrAddr(&wlSurfaceMethods[0]),
+			eventCount:  4,
+			events:      ptrAddr(&wlSurfaceEvents[0]),
+		}
+
+		// wl_seat
+		wlSeatMethods[0] = wlMessage{name: cstr("get_pointer"), signature: cstr("n"), types: nullT}
+		wlSeatMethods[1] = wlMessage{name: cstr("get_keyboard"), signature: cstr("n"), types: ptrAddr(&wlTypesKeyboard[0])}
+		wlSeatMethods[2] = wlMessage{name: cstr("get_touch"), signature: cstr("n"), types: nullT}
+		wlSeatMethods[3] = wlMessage{name: cstr("release"), signature: emptySig, types: nullT}
+		wlSeatEvents[0] = wlMessage{name: cstr("capabilities"), signature: cstr("u"), types: nullT}
+		wlSeatEvents[1] = wlMessage{name: cstr("name"), signature: cstr("s"), types: nullT}
+		wlSeatIface = wlInterface{
+			name:        cstr("wl_seat"),
+			version:     5,
+			methodCount: 4,
+			methods:     ptrAddr(&wlSeatMethods[0]),
+			eventCount:  2,
+			events:      ptrAddr(&wlSeatEvents[0]),
+		}
+
+		// wl_keyboard
+		wlKeyboardMethods[0] = wlMessage{name: cstr("release"), signature: emptySig, types: nullT}
+		wlKeyboardEvents[0] = wlMessage{name: cstr("keymap"), signature: cstr("uhu"), types: nullT}
+		wlKeyboardEvents[1] = wlMessage{name: cstr("enter"), signature: cstr("uoa"), types: ptrAddr(&wlTypesEnter[0])}
+		wlKeyboardEvents[2] = wlMessage{name: cstr("leave"), signature: cstr("uo"), types: ptrAddr(&wlTypesLeave[0])}
+		wlKeyboardEvents[3] = wlMessage{name: cstr("key"), signature: cstr("uuuu"), types: nullT}
+		wlKeyboardEvents[4] = wlMessage{name: cstr("modifiers"), signature: cstr("uuuuu"), types: nullT}
+		wlKeyboardEvents[5] = wlMessage{name: cstr("repeat_info"), signature: cstr("ii"), types: nullT}
+		wlKeyboardIface = wlInterface{
+			name:        cstr("wl_keyboard"),
+			version:     5,
+			methodCount: 1,
+			methods:     ptrAddr(&wlKeyboardMethods[0]),
+			eventCount:  6,
+			events:      ptrAddr(&wlKeyboardEvents[0]),
+		}
+
+		// xdg_wm_base
+		xdgWmBaseMethods[0] = wlMessage{name: cstr("destroy"), signature: emptySig, types: nullT}
+		xdgWmBaseMethods[1] = wlMessage{name: cstr("create_positioner"), signature: cstr("n"), types: nullT}
+		xdgWmBaseMethods[2] = wlMessage{name: cstr("get_xdg_surface"), signature: cstr("no"), types: ptrAddr(&wlTypesGetXdgSurface[0])}
+		xdgWmBaseMethods[3] = wlMessage{name: cstr("pong"), signature: cstr("u"), types: nullT}
+		xdgWmBaseEvents[0] = wlMessage{name: cstr("ping"), signature: cstr("u"), types: nullT}
+		xdgWmBaseIface = wlInterface{
+			name:        cstr("xdg_wm_base"),
+			version:     2,
+			methodCount: 4,
+			methods:     ptrAddr(&xdgWmBaseMethods[0]),
+			eventCount:  1,
+			events:      ptrAddr(&xdgWmBaseEvents[0]),
+		}
+
+		// xdg_surface
+		xdgSurfaceMethods[0] = wlMessage{name: cstr("destroy"), signature: emptySig, types: nullT}
+		xdgSurfaceMethods[1] = wlMessage{name: cstr("get_toplevel"), signature: cstr("n"), types: ptrAddr(&wlTypesGetToplevel[0])}
+		xdgSurfaceMethods[2] = wlMessage{name: cstr("get_popup"), signature: cstr("n?oo"), types: nullT}
+		xdgSurfaceMethods[3] = wlMessage{name: cstr("set_window_geometry"), signature: cstr("iiii"), types: nullT}
+		xdgSurfaceMethods[4] = wlMessage{name: cstr("ack_configure"), signature: cstr("u"), types: nullT}
+		xdgSurfaceEvents[0] = wlMessage{name: cstr("configure"), signature: cstr("u"), types: nullT}
+		xdgSurfaceIface = wlInterface{
+			name:        cstr("xdg_surface"),
+			version:     2,
+			methodCount: 5,
+			methods:     ptrAddr(&xdgSurfaceMethods[0]),
+			eventCount:  1,
+			events:      ptrAddr(&xdgSurfaceEvents[0]),
+		}
+
+		// xdg_toplevel
+		xdgToplevelMethods[0] = wlMessage{name: cstr("destroy"), signature: emptySig, types: nullT}
+		xdgToplevelMethods[1] = wlMessage{name: cstr("set_parent"), signature: cstr("?o"), types: nullT}
+		xdgToplevelMethods[2] = wlMessage{name: cstr("set_title"), signature: cstr("s"), types: nullT}
+		xdgToplevelMethods[3] = wlMessage{name: cstr("set_app_id"), signature: cstr("s"), types: nullT}
+		xdgToplevelEvents[0] = wlMessage{name: cstr("configure"), signature: cstr("iia"), types: nullT}
+		xdgToplevelEvents[1] = wlMessage{name: cstr("close"), signature: emptySig, types: nullT}
+		xdgToplevelEvents[2] = wlMessage{name: cstr("configure_bounds"), signature: cstr("ii"), types: nullT}
+		xdgToplevelEvents[3] = wlMessage{name: cstr("wm_capabilities"), signature: cstr("a"), types: nullT}
+		xdgToplevelIface = wlInterface{
+			name:        cstr("xdg_toplevel"),
+			version:     2,
+			methodCount: 4,
+			methods:     ptrAddr(&xdgToplevelMethods[0]),
+			eventCount:  4,
+			events:      ptrAddr(&xdgToplevelEvents[0]),
+		}
+
+		wlIfacesReady = true
+	}
+}
+
+// ---------------------------------------------------------------------------
+// XCB Protocol Structs & Constants
+
+const (
+	xcbCopyFromParent     u8  = 0
+	xcbWinClassInputOut   u16 = 1
+	xcbCwEventMask        u32 = 2048
+	xcbEventMaskKeyPress  u32 = 1
+	xcbEventMaskKeyRel    u32 = 2
+	xcbEventMaskStructNot u32 = 131072
+	xcbPropModeReplace    u8  = 0
+	xcbAtomAtom           u32 = 4
+	xcbAtomString         u32 = 31
+	xcbAtomWmName         u32 = 39
+	xcbEvKeyPress         u8  = 2
+	xcbEvKeyRelease       u8  = 3
+	xcbEvConfigureNotify  u8  = 22
+	xcbEvClientMessage    u8  = 33
+)
+
+type xcbScreen struct {
+	root           u32
+	defaultCmap    u32
+	whitePixel     u32
+	blackPixel     u32
+	curInputMasks  u32
+	widthPx        u16
+	heightPx       u16
+	widthMm        u16
+	heightMm       u16
+	minMaps        u16
+	maxMaps        u16
+	rootVisual     u32
+	backingStores  u8
+	saveUnders     u8
+	rootDepth      u8
+	allowedDepths  u8
+}
+
+type xcbAtomReply struct {
+	responseType u8
+	_pad0        u8
+	sequence     u16
+	length       u32
+	atom         u32
+}
+
+type xcbGenericEvent struct {
+	responseType u8
+	detail       u8
+	sequence     u16
+	pad0         u32
+	pad1         u32
+	data0        u32
+	data1        u32
+	w            u16
+	h            u16
+}
+
+// ---------------------------------------------------------------------------
+// Window Struct
+
+type Window struct {
+	backend u32
+	width   u32
+	height  u32
+	pendingW u32
+	pendingH u32
+
+	// Wayland handles
+	wlDisplay    u64
+	wlRegistry   u64
+	wlCompositor u64
+	wlSurface    u64
+	wlSeat       u64
+	wlKeyboard   u64
+	xdgWmBase    u64
+	xdgSurface   u64
+	xdgToplevel  u64
+	wlConfigured bool
+
+	// X11 / XCB handles
+	xcbConn      u64
+	xcbWindow    u32
+	xcbWmDelete  u32
+
+	// Shared event queue & Linux gamepad
+	queue eventQueue
+	pad   linuxGamepad
+}
+
+// ---------------------------------------------------------------------------
+// Wayland Dispatcher Callback (called directly from C libwayland-client)
+
+exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64) i32 with Div {
+	_ = msg
+	if w == nil {
+		return 0
+	}
+	unsafe {
+		if target == w.wlRegistry {
+			if opcode == 0 {
+				// global(name: u32, interface: string, version: u32)
+				name := u32(args[0])
+				ifaceName := args[1]
+				ver := u32(args[2])
+				if cStrcmp(ifaceName, cstr("wl_compositor")) == 0 {
+					bv := ver
+					if bv > 4 {
+						bv = 4
+					}
+					var bindArgs [4]u64
+					bindArgs[0] = u64(name)
+					bindArgs[1] = wlCompositorIface.name
+					bindArgs[2] = u64(bv)
+					bindArgs[3] = 0
+					w.wlCompositor = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ptrAddr(&wlCompositorIface), bv, 0, ptrAddr(&bindArgs[0]))
+				} else if cStrcmp(ifaceName, cstr("xdg_wm_base")) == 0 {
+					bv := ver
+					if bv > 2 {
+						bv = 2
+					}
+					var bindArgs [4]u64
+					bindArgs[0] = u64(name)
+					bindArgs[1] = xdgWmBaseIface.name
+					bindArgs[2] = u64(bv)
+					bindArgs[3] = 0
+					w.xdgWmBase = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ptrAddr(&xdgWmBaseIface), bv, 0, ptrAddr(&bindArgs[0]))
+				} else if cStrcmp(ifaceName, cstr("wl_seat")) == 0 {
+					bv := ver
+					if bv > 5 {
+						bv = 5
+					}
+					var bindArgs [4]u64
+					bindArgs[0] = u64(name)
+					bindArgs[1] = wlSeatIface.name
+					bindArgs[2] = u64(bv)
+					bindArgs[3] = 0
+					w.wlSeat = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ptrAddr(&wlSeatIface), bv, 0, ptrAddr(&bindArgs[0]))
+				}
+			}
+			return 0
+		}
+
+		if target == w.xdgWmBase {
+			if opcode == 0 {
+				// ping(serial: u32) -> pong(serial)
+				var pongArgs [1]u64
+				pongArgs[0] = args[0]
+				_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 3, 0, 2, 0, ptrAddr(&pongArgs[0]))
+			}
+			return 0
+		}
+
+		if target == w.xdgSurface {
+			if opcode == 0 {
+				// configure(serial: u32) -> ack_configure(serial)
+				var ackArgs [1]u64
+				ackArgs[0] = args[0]
+				_ = wlProxyMarshalArrayFlags(w.xdgSurface, 4, 0, 2, 0, ptrAddr(&ackArgs[0]))
+				w.wlConfigured = true
+				if w.pendingW > 0 && w.pendingH > 0 {
+					if w.pendingW != w.width || w.pendingH != w.height {
+						w.width = w.pendingW
+						w.height = w.pendingH
+						w.queue.push(Event{Kind: EventResize, Width: w.width, Height: w.height})
+					}
+					w.pendingW = 0
+					w.pendingH = 0
+				}
+			}
+			return 0
+		}
+
+		if target == w.xdgToplevel {
+			if opcode == 0 {
+				// configure(width: i32, height: i32, states: array)
+				cw := i32(args[0])
+				ch := i32(args[1])
+				if cw > 0 && ch > 0 {
+					w.pendingW = u32(cw)
+					w.pendingH = u32(ch)
+				}
+			} else if opcode == 1 {
+				// close()
+				w.queue.push(Event{Kind: EventQuit})
+			}
+			return 0
+		}
+
+		if target == w.wlSeat {
+			if opcode == 0 {
+				// capabilities(caps: u32) — bit 1 (0x2) is keyboard
+				caps := u32(args[0])
+				if (caps&2) != 0 && w.wlKeyboard == 0 {
+					var kbArgs [1]u64
+					kbArgs[0] = 0
+					w.wlKeyboard = wlProxyMarshalArrayFlags(w.wlSeat, 1, ptrAddr(&wlKeyboardIface), 5, 0, ptrAddr(&kbArgs[0]))
+					if w.wlKeyboard != 0 {
+						_ = wlProxyAddDispatcher(w.wlKeyboard, cFuncPtr(wlDispatch), ptrAddr(w), ptrAddr(w))
+					}
+				}
+			}
+			return 0
+		}
+
+		if target == w.wlKeyboard {
+			if opcode == 0 {
+				// keymap(format: u32, fd: i32, size: u32) — close fd to avoid leaking
+				fd := i32(args[1])
+				if fd >= 0 {
+					_ = cClose(fd)
+				}
+			} else if opcode == 3 {
+				// key(serial: u32, time: u32, key: u32, state: u32)
+				evKey := u32(args[2])
+				state := u32(args[3])
+				k := evdevToKey(evKey)
+				if k != KeyUnknown {
+					if state == 1 {
+						w.queue.push(Event{Kind: EventKeyDown, Key: k, Repeat: false})
+					} else if state == 0 {
+						w.queue.push(Event{Kind: EventKeyUp, Key: k, Repeat: false})
+					}
+				}
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+// ---------------------------------------------------------------------------
+// Backend Open Helpers
+
+func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with Div {
+	initWlInterfaces()
+	unsafe {
+		w.wlDisplay = wlDisplayConnect(0)
+		if w.wlDisplay == 0 {
+			return false
+		}
+
+		selfAddr := ptrAddr(w)
+		dispFn := cFuncPtr(wlDispatch)
+
+		// 1. wl_display.get_registry (opcode 1)
+		var regArgs [1]u64
+		regArgs[0] = 0
+		w.wlRegistry = wlProxyMarshalArrayFlags(w.wlDisplay, 1, ptrAddr(&wlRegistryIface), 1, 0, ptrAddr(&regArgs[0]))
+		if w.wlRegistry == 0 {
+			w.closeWayland()
+			return false
+		}
+		_ = wlProxyAddDispatcher(w.wlRegistry, dispFn, selfAddr, selfAddr)
+		_ = wlDisplayRoundtrip(w.wlDisplay)
+
+		if w.wlCompositor == 0 || w.xdgWmBase == 0 {
+			w.closeWayland()
+			return false
+		}
+
+		_ = wlProxyAddDispatcher(w.xdgWmBase, dispFn, selfAddr, selfAddr)
+		if w.wlSeat != 0 {
+			_ = wlProxyAddDispatcher(w.wlSeat, dispFn, selfAddr, selfAddr)
+		}
+
+		// 2. wl_compositor.create_surface (opcode 0)
+		var surfArgs [1]u64
+		surfArgs[0] = 0
+		w.wlSurface = wlProxyMarshalArrayFlags(w.wlCompositor, 0, ptrAddr(&wlSurfaceIface), 4, 0, ptrAddr(&surfArgs[0]))
+		if w.wlSurface == 0 {
+			w.closeWayland()
+			return false
+		}
+
+		// 3. xdg_wm_base.get_xdg_surface (opcode 2)
+		var xsArgs [2]u64
+		xsArgs[0] = 0
+		xsArgs[1] = w.wlSurface
+		w.xdgSurface = wlProxyMarshalArrayFlags(w.xdgWmBase, 2, ptrAddr(&xdgSurfaceIface), 2, 0, ptrAddr(&xsArgs[0]))
+		if w.xdgSurface == 0 {
+			w.closeWayland()
+			return false
+		}
+		_ = wlProxyAddDispatcher(w.xdgSurface, dispFn, selfAddr, selfAddr)
+
+		// 4. xdg_surface.get_toplevel (opcode 1)
+		var tlArgs [1]u64
+		tlArgs[0] = 0
+		w.xdgToplevel = wlProxyMarshalArrayFlags(w.xdgSurface, 1, ptrAddr(&xdgToplevelIface), 2, 0, ptrAddr(&tlArgs[0]))
+		if w.xdgToplevel == 0 {
+			w.closeWayland()
+			return false
+		}
+		_ = wlProxyAddDispatcher(w.xdgToplevel, dispFn, selfAddr, selfAddr)
+
+		// 5. Set title & app_id
+		var titleArgs [1]u64
+		titleArgs[0] = titleCStr
+		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 2, 0, 2, 0, ptrAddr(&titleArgs[0]))
+		var appArgs [1]u64
+		appArgs[0] = cstr("fincore")
+		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 3, 0, 2, 0, ptrAddr(&appArgs[0]))
+
+		// 6. Commit surface & roundtrip to get initial configure + seat capabilities
+		var emptyArgs [1]u64
+		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, ptrAddr(&emptyArgs[0]))
+		_ = wlDisplayRoundtrip(w.wlDisplay)
+		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, ptrAddr(&emptyArgs[0]))
+		_ = wlDisplayFlush(w.wlDisplay)
+
+		w.backend = BackendWayland
+		if w.width == 0 {
+			w.width = u32(width)
+		}
+		if w.height == 0 {
+			w.height = u32(height)
+		}
+		return true
+	}
+}
+
+func (w *Window) closeWayland() with Div {
+	unsafe {
+		var emptyArgs [1]u64
+		if w.wlKeyboard != 0 {
+			_ = wlProxyMarshalArrayFlags(w.wlKeyboard, 0, 0, 5, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.wlKeyboard = 0
+		}
+		if w.wlSeat != 0 {
+			_ = wlProxyMarshalArrayFlags(w.wlSeat, 3, 0, 5, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.wlSeat = 0
+		}
+		if w.xdgToplevel != 0 {
+			_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 0, 0, 2, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.xdgToplevel = 0
+		}
+		if w.xdgSurface != 0 {
+			_ = wlProxyMarshalArrayFlags(w.xdgSurface, 0, 0, 2, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.xdgSurface = 0
+		}
+		if w.wlSurface != 0 {
+			_ = wlProxyMarshalArrayFlags(w.wlSurface, 0, 0, 4, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.wlSurface = 0
+		}
+		if w.xdgWmBase != 0 {
+			_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 0, 0, 2, wlMarshalFlagDestroy, ptrAddr(&emptyArgs[0]))
+			w.xdgWmBase = 0
+		}
+		if w.wlCompositor != 0 {
+			wlProxyDestroy(w.wlCompositor)
+			w.wlCompositor = 0
+		}
+		if w.wlRegistry != 0 {
+			wlProxyDestroy(w.wlRegistry)
+			w.wlRegistry = 0
+		}
+		if w.wlDisplay != 0 {
+			wlDisplayDisconnect(w.wlDisplay)
+			w.wlDisplay = 0
+		}
+	}
+}
+
+func xcbGetAtom(conn u64, name u64, nameLen u16) u32 with Div {
+	unsafe {
+		ck := xcbInternAtom(conn, 0, nameLen, name)
+		rep := xcbInternAtomReply(conn, ck, 0)
+		if rep == nil {
+			return 0
+		}
+		atom := rep.atom
+		cFree(ptrAddr(rep))
+		return atom
+	}
+}
+
+func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) bool with Div {
+	unsafe {
+		w.xcbConn = xcbConnect(0, 0)
+		if w.xcbConn == 0 || xcbConnectionHasError(w.xcbConn) != 0 {
+			if w.xcbConn != 0 {
+				xcbDisconnect(w.xcbConn)
+				w.xcbConn = 0
+			}
+			return false
+		}
+		setup := xcbGetSetup(w.xcbConn)
+		scr := xcbSetupRootsIter(setup)
+		if scr == nil {
+			xcbDisconnect(w.xcbConn)
+			w.xcbConn = 0
+			return false
+		}
+		w.xcbWindow = xcbGenerateId(w.xcbConn)
+
+		evMask := xcbEventMaskKeyPress | xcbEventMaskKeyRel | xcbEventMaskStructNot
+		_ = xcbCreateWindow(
+			w.xcbConn,
+			xcbCopyFromParent,
+			w.xcbWindow,
+			scr.root,
+			0,
+			0,
+			u16(width),
+			u16(height),
+			0,
+			xcbWinClassInputOut,
+			scr.rootVisual,
+			xcbCwEventMask,
+			ptrAddr(&evMask),
+		)
+
+		// Set window title (WM_NAME)
+		if titleLen > 0 {
+			_ = xcbChangeProperty(w.xcbConn, xcbPropModeReplace, w.xcbWindow, xcbAtomWmName, xcbAtomString, 8, titleLen, titleCStr)
+		}
+
+		// Subscribe to WM_DELETE_WINDOW close button events
+		wmProto := xcbGetAtom(w.xcbConn, cstr("WM_PROTOCOLS"), 12)
+		w.xcbWmDelete = xcbGetAtom(w.xcbConn, cstr("WM_DELETE_WINDOW"), 16)
+		if wmProto != 0 && w.xcbWmDelete != 0 {
+			delAtom := w.xcbWmDelete
+			_ = xcbChangeProperty(w.xcbConn, xcbPropModeReplace, w.xcbWindow, wmProto, xcbAtomAtom, 32, 1, ptrAddr(&delAtom))
+		}
+
+		_ = xcbMapWindow(w.xcbConn, w.xcbWindow)
+		_ = xcbFlush(w.xcbConn)
+
+		w.backend = BackendX11
+		w.width = u32(width)
+		w.height = u32(height)
+		return true
+	}
+}
+
+func (w *Window) closeX11() with Div {
+	unsafe {
+		if w.xcbConn != 0 {
+			if w.xcbWindow != 0 {
+				_ = xcbDestroyWindow(w.xcbConn, w.xcbWindow)
+				w.xcbWindow = 0
+			}
+			_ = xcbFlush(w.xcbConn)
+			xcbDisconnect(w.xcbConn)
+			w.xcbConn = 0
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Public Cross-Platform Window API
+
+func (w *Window) Open(title string, width i32, height i32) bool with Div {
+	w.pad.init()
+	w.width = u32(width)
+	w.height = u32(height)
+
+	var titleBuf [256]byte
+	tlen := len(title)
+	if tlen > 255 {
+		tlen = 255
+	}
+	for i := usize(0); i < tlen; i++ {
+		titleBuf[i] = title[i]
+	}
+	titleBuf[tlen] = 0
+
+	unsafe {
+		titlePtr := ptrAddr(&titleBuf[0])
+		forceX11 := false
+		fx := cGetenv(cstr("FINC_X11"))
+		if fx != 0 && cStrcmp(fx, cstr("1")) == 0 {
+			forceX11 = true
+		}
+
+		if !forceX11 {
+			wlEnv := cGetenv(cstr("WAYLAND_DISPLAY"))
+			if wlEnv != 0 && cStrcmp(wlEnv, ptrAddr(&emptyCStrBuf[0])) != 0 {
+				if w.openWayland(titlePtr, width, height) {
+					return true
+				}
+			}
+		}
+
+		// Automatic fallback to X11/XCB
+		return w.openX11(titlePtr, u32(tlen), width, height)
+	}
+}
+
+func (w *Window) Close() with Div {
+	w.pad.close()
+	if w.backend == BackendWayland {
+		w.closeWayland()
+	} else if w.backend == BackendX11 {
+		w.closeX11()
+	}
+	w.backend = BackendNone
+}
+
+func (w *Window) Drop() with Div {
+	w.Close()
+}
+
+func (w const *Window) Backend() u32 {
+	return w.backend
+}
+
+func (w const *Window) PixelSize() (u32, u32) with Div {
+	return w.width, w.height
+}
+
+func (w *Window) pumpWayland() with Div {
+	unsafe {
+		_ = wlDisplayFlush(w.wlDisplay)
+		_ = wlDisplayDispatchPending(w.wlDisplay)
+
+		if wlDisplayPrepareRead(w.wlDisplay) == 0 {
+			fd := wlDisplayGetFd(w.wlDisplay)
+			pfd := linuxPollFd{fd: fd, events: 1, revents: 0}
+			if cPoll(&pfd, 1, 0) > 0 && (pfd.revents&1) != 0 {
+				_ = wlDisplayReadEvents(w.wlDisplay)
+				_ = wlDisplayDispatchPending(w.wlDisplay)
+			} else {
+				wlDisplayCancelRead(w.wlDisplay)
+			}
+		} else {
+			_ = wlDisplayDispatchPending(w.wlDisplay)
+		}
+	}
+}
+
+func (w *Window) pumpX11() with Div {
+	unsafe {
+		for iter := u32(0); iter < 64; iter++ {
+			ev := xcbPollForEvent(w.xcbConn)
+			if ev == nil {
+				break
+			}
+			rt := ev.responseType & 0x7F
+			if rt == xcbEvKeyPress {
+				if ev.detail >= 8 {
+					k := evdevToKey(u32(ev.detail) - 8)
+					if k != KeyUnknown {
+						w.queue.push(Event{Kind: EventKeyDown, Key: k, Repeat: false})
+					}
+				}
+			} else if rt == xcbEvKeyRelease {
+				if ev.detail >= 8 {
+					k := evdevToKey(u32(ev.detail) - 8)
+					if k != KeyUnknown {
+						w.queue.push(Event{Kind: EventKeyUp, Key: k, Repeat: false})
+					}
+				}
+			} else if rt == xcbEvConfigureNotify {
+				nw := u32(ev.w)
+				nh := u32(ev.h)
+				if nw > 0 && nh > 0 && (nw != w.width || nh != w.height) {
+					w.width = nw
+					w.height = nh
+					w.queue.push(Event{Kind: EventResize, Width: nw, Height: nh})
+				}
+			} else if rt == xcbEvClientMessage {
+				if w.xcbWmDelete != 0 && ev.data0 == w.xcbWmDelete {
+					w.queue.push(Event{Kind: EventQuit})
+				}
+			}
+			cFree(ptrAddr(ev))
+		}
+	}
+}
+
+func (w *Window) PollEvent(out *Event) bool with Div {
+	if w.queue.pop(out) {
+		return true
+	}
+	if w.backend == BackendWayland {
+		w.pumpWayland()
+	} else if w.backend == BackendX11 {
+		w.pumpX11()
+	}
+	w.pad.poll(&w.queue)
+	return w.queue.pop(out)
+}
+
+func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
+	unsafe {
+		linuxVkExtNames[0] = cstr("VK_KHR_surface")
+		if w.backend == BackendWayland {
+			linuxVkExtNames[1] = cstr("VK_KHR_wayland_surface")
+		} else {
+			linuxVkExtNames[1] = cstr("VK_KHR_xcb_surface")
+		}
+		*outCount = 2
+		return ptrAddr(&linuxVkExtNames[0])
+	}
+}
+
+func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Div {
+	unsafe {
+		if w.backend == BackendWayland {
+			ci := vkWaylandSurfaceCreateInfoKHR{
+				sType:   vkStructureTypeWaylandSurfaceCI,
+				display: w.wlDisplay,
+				surface: w.wlSurface,
+			}
+			return vkCreateWaylandSurfaceKHR(instance, &ci, 0, outSurface) == 0
+		}
+		if w.backend == BackendX11 {
+			ci := vkXcbSurfaceCreateInfoKHR{
+				sType:      vkStructureTypeXcbSurfaceCI,
+				connection: w.xcbConn,
+				window:     w.xcbWindow,
+			}
+			return vkCreateXcbSurfaceKHR(instance, &ci, 0, outSurface) == 0
+		}
+		return false
+	}
+}
+
+func DestroyVulkanSurface(instance u64, surface u64) with Div {
+	unsafe {
+		vkDestroySurfaceKHR(instance, surface, 0)
+	}
+}
