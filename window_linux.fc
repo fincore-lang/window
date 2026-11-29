@@ -131,8 +131,9 @@ var (
 	wlRegistryMethods   [1]wlMessage
 	wlRegistryEvents    [2]wlMessage
 	wlCompositorMethods [2]wlMessage
-	wlSurfaceMethods    [7]wlMessage
+	wlSurfaceMethods    [11]wlMessage
 	wlSurfaceEvents     [4]wlMessage
+	wlCallbackEvents    [1]wlMessage
 	wlSeatMethods       [4]wlMessage
 	wlSeatEvents        [2]wlMessage
 	wlKeyboardMethods   [1]wlMessage
@@ -144,9 +145,12 @@ var (
 	xdgToplevelMethods  [4]wlMessage
 	xdgToplevelEvents   [4]wlMessage
 
+	wlTypesCallback [1]u64
+
 	wlRegistryIface   wlInterface
 	wlCompositorIface wlInterface
 	wlSurfaceIface    wlInterface
+	wlCallbackIface   wlInterface
 	wlSeatIface       wlInterface
 	wlKeyboardIface   wlInterface
 	xdgWmBaseIface    wlInterface
@@ -165,6 +169,7 @@ func initWlInterfaces() with Div {
 		emptySig := ptrAddr(&emptyCStrBuf[0])
 
 		wlTypesSurface[0] = ptrAddr(&wlSurfaceIface)
+		wlTypesCallback[0] = ptrAddr(&wlCallbackIface)
 		wlTypesKeyboard[0] = ptrAddr(&wlKeyboardIface)
 		wlTypesEnter[0] = 0
 		wlTypesEnter[1] = ptrAddr(&wlSurfaceIface)
@@ -200,22 +205,37 @@ func initWlInterfaces() with Div {
 			events:      0,
 		}
 
-		// wl_surface
+		// wl_callback
+		wlCallbackEvents[0] = wlMessage{name: cstr("done"), signature: cstr("u"), types: nullT}
+		wlCallbackIface = wlInterface{
+			name:        cstr("wl_callback"),
+			version:     1,
+			methodCount: 0,
+			methods:     0,
+			eventCount:  1,
+			events:      ptrAddr(&wlCallbackEvents[0]),
+		}
+
+		// wl_surface (complete v4/v5 methods 0..10 for Vulkan WSI compatibility)
 		wlSurfaceMethods[0] = wlMessage{name: cstr("destroy"), signature: emptySig, types: nullT}
 		wlSurfaceMethods[1] = wlMessage{name: cstr("attach"), signature: cstr("?oii"), types: nullT}
 		wlSurfaceMethods[2] = wlMessage{name: cstr("damage"), signature: cstr("iiii"), types: nullT}
-		wlSurfaceMethods[3] = wlMessage{name: cstr("frame"), signature: cstr("n"), types: nullT}
+		wlSurfaceMethods[3] = wlMessage{name: cstr("frame"), signature: cstr("n"), types: ptrAddr(&wlTypesCallback[0])}
 		wlSurfaceMethods[4] = wlMessage{name: cstr("set_opaque_region"), signature: cstr("?o"), types: nullT}
 		wlSurfaceMethods[5] = wlMessage{name: cstr("set_input_region"), signature: cstr("?o"), types: nullT}
 		wlSurfaceMethods[6] = wlMessage{name: cstr("commit"), signature: emptySig, types: nullT}
+		wlSurfaceMethods[7] = wlMessage{name: cstr("set_buffer_transform"), signature: cstr("2i"), types: nullT}
+		wlSurfaceMethods[8] = wlMessage{name: cstr("set_buffer_scale"), signature: cstr("3i"), types: nullT}
+		wlSurfaceMethods[9] = wlMessage{name: cstr("damage_buffer"), signature: cstr("4iiii"), types: nullT}
+		wlSurfaceMethods[10] = wlMessage{name: cstr("offset"), signature: cstr("5ii"), types: nullT}
 		wlSurfaceEvents[0] = wlMessage{name: cstr("enter"), signature: cstr("o"), types: nullT}
 		wlSurfaceEvents[1] = wlMessage{name: cstr("leave"), signature: cstr("o"), types: nullT}
-		wlSurfaceEvents[2] = wlMessage{name: cstr("preferred_buffer_scale"), signature: cstr("i"), types: nullT}
-		wlSurfaceEvents[3] = wlMessage{name: cstr("preferred_buffer_transform"), signature: cstr("u"), types: nullT}
+		wlSurfaceEvents[2] = wlMessage{name: cstr("preferred_buffer_scale"), signature: cstr("6i"), types: nullT}
+		wlSurfaceEvents[3] = wlMessage{name: cstr("preferred_buffer_transform"), signature: cstr("6u"), types: nullT}
 		wlSurfaceIface = wlInterface{
 			name:        cstr("wl_surface"),
-			version:     4,
-			methodCount: 7,
+			version:     5,
+			methodCount: 11,
 			methods:     ptrAddr(&wlSurfaceMethods[0]),
 			eventCount:  4,
 			events:      ptrAddr(&wlSurfaceEvents[0]),
