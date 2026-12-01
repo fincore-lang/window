@@ -1,4 +1,4 @@
-# finc-window
+# window
 
 Zero-SDL3, zero-GC cross-platform native window, keyboard, gamepad, and Vulkan surface library for [FinCore](https://github.com/fincore-lang/fincore).
 
@@ -13,7 +13,7 @@ Zero-SDL3, zero-GC cross-platform native window, keyboard, gamepad, and Vulkan s
 ## Install
 
 ```bash
-finc get github.com/fincore-lang/finc-window@v0.3.0
+finc get github.com/fincore-lang/window@v0.4.0
 ```
 
 ## Quick Example
@@ -21,7 +21,7 @@ finc get github.com/fincore-lang/finc-window@v0.3.0
 ```finc
 package main
 
-import "github.com/fincore-lang/finc-window"
+import "github.com/fincore-lang/window"
 
 func main() error with Div {
 	var win window.Window
