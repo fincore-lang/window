@@ -1,6 +1,6 @@
-module github.com/rosenk/finc-window
+module github.com/fincore-lang/finc-window
 
-finc 0.11
+finc 0.13.0
 link wayland-client
 link xcb
 link vulkan
