@@ -1,0 +1,37 @@
+package window
+
+import "std/testing"
+
+func TestBackendNames(t *testing.T) {
+	t.Assert(BackendName(BackendWayland) == "wayland", "wayland name")
+	t.Assert(BackendName(BackendX11) == "x11", "x11 name")
+	t.Assert(BackendName(BackendWin32) == "win32", "win32 name")
+	t.Assert(BackendName(BackendNone) == "none", "none name")
+}
+
+func TestEventQueueFIFOAndBoundedEviction(t *testing.T) {
+	var q eventQueue
+	var ev Event
+	t.Assert(q.empty(), "new queue is empty")
+	t.Assert(!q.pop(&ev), "pop on empty queue returns false")
+
+	q.push(Event{Kind: EventKeyDown, Key: KeyA})
+	q.push(Event{Kind: EventKeyUp, Key: KeyA})
+	t.Assert(!q.empty(), "queue non-empty after push")
+
+	t.Assert(q.pop(&ev), "pop 1 succeeds")
+	t.AssertEqUint(u64(ev.Kind), u64(EventKeyDown), "FIFO order 1")
+	t.AssertEqUint(u64(ev.Key), u64(KeyA), "key matches")
+
+	t.Assert(q.pop(&ev), "pop 2 succeeds")
+	t.AssertEqUint(u64(ev.Kind), u64(EventKeyUp), "FIFO order 2")
+	t.Assert(q.empty(), "queue empty after draining")
+
+	// Fill past capacity (128) and verify oldest events are evicted cleanly
+	for i := u32(0); i < 140; i++ {
+		q.push(Event{Kind: EventResize, Width: i})
+	}
+	t.AssertEqUint(u64(q.count), u64(eventQueueCap), "queue capped at eventQueueCap")
+	t.Assert(q.pop(&ev), "pop oldest remaining")
+	t.AssertEqUint(u64(ev.Width), 12, "oldest 12 events evicted cleanly")
+}
