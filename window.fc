@@ -9,6 +9,39 @@
 //              gamepad + VK_KHR_win32_surface.
 package window with Div, Unsafe, Globals
 
+type BackendKind enum u32 {
+	None    = 0
+	Wayland = 1
+	X11     = 2
+	Win32   = 3
+}
+
+type EventKind enum u32 {
+	None       = 0
+	Quit       = 1
+	KeyDown    = 2
+	KeyUp      = 3
+	Resize     = 4
+	ButtonDown = 5
+	ButtonUp   = 6
+}
+
+type PadButton enum u32 {
+	None  = 0
+	Up    = 1
+	Down  = 2
+	Left  = 3
+	Right = 4
+	A     = 5
+	B     = 6
+	X     = 7
+	Y     = 8
+	LB    = 9
+	RB    = 10
+	Start = 11
+	Back  = 12
+}
+
 const (
 	BackendNone    u32 = 0
 	BackendWayland u32 = 1
