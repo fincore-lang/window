@@ -2,7 +2,7 @@
 // Auto-selects native Wayland (libwayland-client + xdg-shell) when WAYLAND_DISPLAY
 // is set, with automatic fallback to native X11/XCB (libxcb).
 // Set FINC_X11=1 in the environment to force X11/XCB.
-package window with Div, Unsafe, Globals
+package window on linux with Div, Unsafe, Globals
 
 // ---------------------------------------------------------------------------
 // C / libc / Vulkan / Wayland / XCB Externs

@@ -1,6 +1,6 @@
 // Linux gamepad backend via direct kernel joystick interface (/dev/input/js0).
 // Zero external libraries required (uses standard open/read/close/poll).
-package window with Div, Unsafe, Globals
+package window on linux with Div, Unsafe, Globals
 
 const (
 	jsORdOnlyNonBlock i32 = 2048 // O_RDONLY (0) | O_NONBLOCK (0x800)

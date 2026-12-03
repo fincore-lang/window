@@ -1,7 +1,7 @@
 // Native Windows Win32 + XInput Gamepad + Vulkan Surface backend — ZERO SDL3.dll!
 // Imports only standard Windows system DLLs: user32.dll, kernel32.dll,
 // xinput1_4.dll, and vulkan-1.dll.
-package window with Div, Unsafe, Globals
+package window on windows with Div, Unsafe, Globals
 
 const (
 	wsOverlappedWindow u32 = 0x00CF0000
