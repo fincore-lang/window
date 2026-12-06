@@ -1,7 +1,7 @@
 // Native Windows Win32 + XInput Gamepad + Vulkan Surface backend — ZERO SDL3.dll!
 // Imports only standard Windows system DLLs: user32.dll, kernel32.dll,
 // xinput1_4.dll, and vulkan-1.dll.
-package window on windows with Div, Unsafe, Globals
+package window on windows with Unsafe, Globals
 
 const (
 	wsOverlappedWindow u32 = 0x00CF0000
@@ -164,7 +164,7 @@ type Window struct {
 	queue     eventQueue
 }
 
-func (w *Window) Open(title string, width i32, height i32) bool with Div {
+func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
 	var titleBuf [256]byte
 	tlen := len(title)
 	if tlen > 255 {
@@ -228,7 +228,7 @@ func (w *Window) Open(title string, width i32, height i32) bool with Div {
 	}
 }
 
-func (w *Window) Close() with Div {
+func (w *Window) Close() with Unsafe {
 	unsafe {
 		if w.hwnd != 0 && winIsWindow(w.hwnd) != 0 {
 			_ = winDestroyWindow(w.hwnd)
@@ -238,7 +238,7 @@ func (w *Window) Close() with Div {
 	}
 }
 
-func (w *Window) Drop() with Div {
+func (w *Window) Drop() with Unsafe {
 	w.Close()
 }
 
@@ -246,7 +246,7 @@ func (w const *Window) Backend() u32 {
 	return w.backend
 }
 
-func (w const *Window) PixelSize() (u32, u32) with Div {
+func (w const *Window) PixelSize() (u32, u32) with Unsafe {
 	var rc winRect
 	unsafe {
 		if w.hwnd != 0 {
@@ -277,7 +277,7 @@ func emitXInputBit(q *eventQueue, prev u16, cur u16, bit u16, pad u32) {
 	}
 }
 
-func (w *Window) pollXInput() with Div {
+func (w *Window) pollXInput() with Unsafe {
 	var xs xinputState
 	got := false
 	unsafe {
@@ -340,13 +340,13 @@ func (w *Window) pollXInput() with Div {
 	}
 }
 
-func (w *Window) PollEvent(out *Event) bool with Div {
+func (w *Window) PollEvent(out *Event) bool with Unsafe {
 	if w.queue.pop(out) {
 		return true
 	}
 	unsafe {
 		var msg winMsg
-		for winPeekMessage(&msg, 0, 0, 0, pmRemove) != 0 {
+		for step := u32(0); step < 64 && winPeekMessage(&msg, 0, 0, 0, pmRemove) != 0; step++ {
 			if msg.message == wmQuit {
 				if !w.quitSent {
 					w.quitSent = true
@@ -386,7 +386,7 @@ func (w *Window) PollEvent(out *Event) bool with Div {
 	return w.queue.pop(out)
 }
 
-func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
+func (w *Window) VulkanExtensions(outCount *u32) u64 with Unsafe {
 	unsafe {
 		winVkExtNames[0] = cstr("VK_KHR_surface")
 		winVkExtNames[1] = cstr("VK_KHR_win32_surface")
@@ -395,7 +395,7 @@ func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
 	}
 }
 
-func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Div {
+func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Unsafe {
 	unsafe {
 		hinst := winGetModuleHandle(0)
 		ci := vkWin32SurfaceCreateInfoKHR{
@@ -407,7 +407,7 @@ func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool w
 	}
 }
 
-func DestroyVulkanSurface(instance u64, surface u64) with Div {
+func DestroyVulkanSurface(instance u64, surface u64) with Unsafe {
 	unsafe {
 		vkDestroySurfaceKHR(instance, surface, 0)
 	}

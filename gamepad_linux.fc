@@ -1,6 +1,6 @@
 // Linux gamepad backend via direct kernel joystick interface (/dev/input/js0).
 // Zero external libraries required (uses standard open/read/close/poll).
-package window on linux with Div, Unsafe, Globals
+package window on linux with Unsafe, Globals
 
 const (
 	jsORdOnlyNonBlock i32 = 2048 // O_RDONLY (0) | O_NONBLOCK (0x800)
@@ -49,7 +49,7 @@ func (g *linuxGamepad) init() {
 	g.retryTick = 0
 }
 
-func (g *linuxGamepad) close() with Div {
+func (g *linuxGamepad) close() with Unsafe {
 	unsafe {
 		if g.fd >= 0 {
 			_ = cClose(g.fd)
@@ -66,7 +66,7 @@ func (g *linuxGamepad) close() with Div {
 	g.hatDown = false
 }
 
-func (g *linuxGamepad) tryOpen() with Div {
+func (g *linuxGamepad) tryOpen() with Unsafe {
 	unsafe {
 		fd := cOpen(cstr("/dev/input/js0"), jsORdOnlyNonBlock)
 		if fd < 0 {
@@ -130,7 +130,7 @@ func emitPadEdge(q *eventQueue, pad u32, prev *bool, now bool) {
 	}
 }
 
-func (g *linuxGamepad) poll(q *eventQueue) with Div {
+func (g *linuxGamepad) poll(q *eventQueue) with Unsafe {
 	if g.fd < 0 {
 		if g.retryTick == 0 {
 			g.tryOpen()

@@ -7,7 +7,7 @@
 //              Set FINC_X11=1 to force the X11/XCB backend on Wayland desktops.
 //   - Windows: Native Win32 (user32.dll + kernel32.dll) + XInput (xinput1_4.dll)
 //              gamepad + VK_KHR_win32_surface.
-package window with Div, Unsafe, Globals
+package window with Unsafe, Globals
 
 type BackendKind enum u32 {
 	None    = 0

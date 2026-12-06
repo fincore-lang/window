@@ -2,7 +2,7 @@
 // Auto-selects native Wayland (libwayland-client + xdg-shell) when WAYLAND_DISPLAY
 // is set, with automatic fallback to native X11/XCB (libxcb).
 // Set FINC_X11=1 in the environment to force X11/XCB.
-package window on linux with Div, Unsafe, Globals
+package window on linux with Unsafe, Globals
 
 // ---------------------------------------------------------------------------
 // C / libc / Vulkan / Wayland / XCB Externs
@@ -160,7 +160,7 @@ var (
 	linuxVkExtNames [2]u64
 )
 
-func initWlInterfaces() with Div {
+func initWlInterfaces() with Unsafe {
 	if wlIfacesReady {
 		return
 	}
@@ -421,7 +421,7 @@ type Window struct {
 // ---------------------------------------------------------------------------
 // Wayland Dispatcher Callback (called directly from C libwayland-client)
 
-exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64) i32 with Div {
+exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64) i32 with Unsafe {
 	_ = msg
 	if w == nil {
 		return 0
@@ -562,7 +562,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 // ---------------------------------------------------------------------------
 // Backend Open Helpers
 
-func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with Div {
+func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with Unsafe {
 	initWlInterfaces()
 	unsafe {
 		w.wlDisplay = wlDisplayConnect(0)
@@ -650,7 +650,7 @@ func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with Div
 	}
 }
 
-func (w *Window) closeWayland() with Div {
+func (w *Window) closeWayland() with Unsafe {
 	unsafe {
 		var emptyArgs [1]u64
 		if w.wlKeyboard != 0 {
@@ -692,7 +692,7 @@ func (w *Window) closeWayland() with Div {
 	}
 }
 
-func xcbGetAtom(conn u64, name u64, nameLen u16) u32 with Div {
+func xcbGetAtom(conn u64, name u64, nameLen u16) u32 with Unsafe {
 	unsafe {
 		ck := xcbInternAtom(conn, 0, nameLen, name)
 		rep := xcbInternAtomReply(conn, ck, 0)
@@ -705,7 +705,7 @@ func xcbGetAtom(conn u64, name u64, nameLen u16) u32 with Div {
 	}
 }
 
-func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) bool with Div {
+func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) bool with Unsafe {
 	unsafe {
 		w.xcbConn = xcbConnect(0, 0)
 		if w.xcbConn == 0 || xcbConnectionHasError(w.xcbConn) != 0 {
@@ -764,7 +764,7 @@ func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) boo
 	}
 }
 
-func (w *Window) closeX11() with Div {
+func (w *Window) closeX11() with Unsafe {
 	unsafe {
 		if w.xcbConn != 0 {
 			if w.xcbWindow != 0 {
@@ -781,7 +781,7 @@ func (w *Window) closeX11() with Div {
 // ---------------------------------------------------------------------------
 // Public Cross-Platform Window API
 
-func (w *Window) Open(title string, width i32, height i32) bool with Div {
+func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
 	w.pad.init()
 	w.width = u32(width)
 	w.height = u32(height)
@@ -818,7 +818,7 @@ func (w *Window) Open(title string, width i32, height i32) bool with Div {
 	}
 }
 
-func (w *Window) Close() with Div {
+func (w *Window) Close() with Unsafe {
 	w.pad.close()
 	if w.backend == BackendWayland {
 		w.closeWayland()
@@ -828,7 +828,7 @@ func (w *Window) Close() with Div {
 	w.backend = BackendNone
 }
 
-func (w *Window) Drop() with Div {
+func (w *Window) Drop() with Unsafe {
 	w.Close()
 }
 
@@ -840,7 +840,7 @@ func (w const *Window) PixelSize() (u32, u32) {
 	return w.width, w.height
 }
 
-func (w *Window) pumpWayland() with Div {
+func (w *Window) pumpWayland() with Unsafe {
 	unsafe {
 		_ = wlDisplayFlush(w.wlDisplay)
 		_ = wlDisplayDispatchPending(w.wlDisplay)
@@ -860,7 +860,7 @@ func (w *Window) pumpWayland() with Div {
 	}
 }
 
-func (w *Window) pumpX11() with Div {
+func (w *Window) pumpX11() with Unsafe {
 	unsafe {
 		for iter := u32(0); iter < 64; iter++ {
 			ev := xcbPollForEvent(w.xcbConn)
@@ -900,7 +900,7 @@ func (w *Window) pumpX11() with Div {
 	}
 }
 
-func (w *Window) PollEvent(out *Event) bool with Div {
+func (w *Window) PollEvent(out *Event) bool with Unsafe {
 	if w.queue.pop(out) {
 		return true
 	}
@@ -913,7 +913,7 @@ func (w *Window) PollEvent(out *Event) bool with Div {
 	return w.queue.pop(out)
 }
 
-func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
+func (w *Window) VulkanExtensions(outCount *u32) u64 with Unsafe {
 	unsafe {
 		linuxVkExtNames[0] = cstr("VK_KHR_surface")
 		if w.backend == BackendWayland {
@@ -926,7 +926,7 @@ func (w *Window) VulkanExtensions(outCount *u32) u64 with Div {
 	}
 }
 
-func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Div {
+func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Unsafe {
 	unsafe {
 		if w.backend == BackendWayland {
 			ci := vkWaylandSurfaceCreateInfoKHR{
@@ -948,7 +948,7 @@ func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool w
 	}
 }
 
-func DestroyVulkanSurface(instance u64, surface u64) with Div {
+func DestroyVulkanSurface(instance u64, surface u64) with Unsafe {
 	unsafe {
 		vkDestroySurfaceKHR(instance, surface, 0)
 	}
