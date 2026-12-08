@@ -1,7 +1,7 @@
 // Native Windows Win32 + XInput Gamepad + Vulkan Surface backend — ZERO SDL3.dll!
 // Imports only standard Windows system DLLs: user32.dll, kernel32.dll,
 // xinput1_4.dll, and vulkan-1.dll.
-package window on windows with Unsafe, Globals
+package window on windows with FFI, Globals
 
 const (
 	wsOverlappedWindow u32 = 0x00CF0000
@@ -80,11 +80,11 @@ type vkWin32SurfaceCreateInfoKHR struct {
 	hwnd      u64
 }
 
-extern "kernel32$GetModuleHandleA" func winGetModuleHandle(name u64) u64
-extern "kernel32$GetProcAddress" func winGetProcAddress(hmod u64, procName u64) u64
-extern "user32$LoadCursorA" func winLoadCursor(hinst u64, cursorID u64) u64
-extern "user32$RegisterClassExA" func winRegisterClassEx(wc *wndClassExA) u16
-extern "user32$AdjustWindowRect" func winAdjustWindowRect(rc *winRect, style u32, hasMenu i32) i32
+extern "kernel32$GetModuleHandleA" func winGetModuleHandle(name u64) u64 with FFI
+extern "kernel32$GetProcAddress" func winGetProcAddress(hmod u64, procName u64) u64 with FFI
+extern "user32$LoadCursorA" func winLoadCursor(hinst u64, cursorID u64) u64 with FFI
+extern "user32$RegisterClassExA" func winRegisterClassEx(wc *wndClassExA) u16 with FFI
+extern "user32$AdjustWindowRect" func winAdjustWindowRect(rc *winRect, style u32, hasMenu i32) i32 with FFI
 extern "user32$CreateWindowExA" func winCreateWindowEx(
 	exStyle u32,
 	className u64,
@@ -98,19 +98,19 @@ extern "user32$CreateWindowExA" func winCreateWindowEx(
 	menu u64,
 	hinst u64,
 	param u64,
-) u64
-extern "user32$ShowWindow" func winShowWindow(hwnd u64, cmd i32) i32
-extern "user32$DestroyWindow" func winDestroyWindow(hwnd u64) i32
-extern "user32$IsWindow" func winIsWindow(hwnd u64) i32
-extern "user32$GetClientRect" func winGetClientRect(hwnd u64, rc *winRect) i32
-extern "user32$PeekMessageA" func winPeekMessage(msg *winMsg, hwnd u64, minMsg u32, maxMsg u32, remove u32) i32
-extern "user32$TranslateMessage" func winTranslateMessage(msg *winMsg) i32
-extern "user32$DispatchMessageA" func winDispatchMessage(msg *winMsg) i64
+) u64 with FFI
+extern "user32$ShowWindow" func winShowWindow(hwnd u64, cmd i32) i32 with FFI
+extern "user32$DestroyWindow" func winDestroyWindow(hwnd u64) i32 with FFI
+extern "user32$IsWindow" func winIsWindow(hwnd u64) i32 with FFI
+extern "user32$GetClientRect" func winGetClientRect(hwnd u64, rc *winRect) i32 with FFI
+extern "user32$PeekMessageA" func winPeekMessage(msg *winMsg, hwnd u64, minMsg u32, maxMsg u32, remove u32) i32 with FFI
+extern "user32$TranslateMessage" func winTranslateMessage(msg *winMsg) i32 with FFI
+extern "user32$DispatchMessageA" func winDispatchMessage(msg *winMsg) i64 with FFI
 
-extern "xinput1_4$XInputGetState" func xinputGetState(userIndex u32, state *xinputState) u32
+extern "xinput1_4$XInputGetState" func xinputGetState(userIndex u32, state *xinputState) u32 with FFI
 
-extern "vkCreateWin32SurfaceKHR" func vkCreateWin32SurfaceKHR(instance u64, pCreateInfo *vkWin32SurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32
-extern "vkDestroySurfaceKHR" func vkDestroySurfaceKHR(instance u64, surface u64, pAllocator u64)
+extern "vkCreateWin32SurfaceKHR" func vkCreateWin32SurfaceKHR(instance u64, pCreateInfo *vkWin32SurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32 with FFI
+extern "vkDestroySurfaceKHR" func vkDestroySurfaceKHR(instance u64, surface u64, pAllocator u64) with FFI
 
 var winVkExtNames [2]u64
 
@@ -164,7 +164,7 @@ type Window struct {
 	queue     eventQueue
 }
 
-func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
+func (w *Window) Open(title string, width i32, height i32) bool with FFI {
 	var titleBuf [256]byte
 	tlen := len(title)
 	if tlen > 255 {
@@ -175,7 +175,7 @@ func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
 	}
 	titleBuf[tlen] = 0
 
-	unsafe {
+	{
 		hinst := winGetModuleHandle(0)
 		user32Mod := winGetModuleHandle(cstr("user32.dll"))
 		defProc := winGetProcAddress(user32Mod, cstr("DefWindowProcA"))
@@ -201,7 +201,7 @@ func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
 		w.hwnd = winCreateWindowEx(
 			0,
 			clsName,
-			ptrAddr(&titleBuf[0]),
+			ffiPtr(&titleBuf[0]),
 			wsOverlappedWindow|wsVisible,
 			cwUseDefault,
 			cwUseDefault,
@@ -228,8 +228,8 @@ func (w *Window) Open(title string, width i32, height i32) bool with Unsafe {
 	}
 }
 
-func (w *Window) Close() with Unsafe {
-	unsafe {
+func (w *Window) Close() with FFI {
+	{
 		if w.hwnd != 0 && winIsWindow(w.hwnd) != 0 {
 			_ = winDestroyWindow(w.hwnd)
 		}
@@ -238,7 +238,7 @@ func (w *Window) Close() with Unsafe {
 	}
 }
 
-func (w *Window) Drop() with Unsafe {
+func (w *Window) Drop() with FFI {
 	w.Close()
 }
 
@@ -246,9 +246,9 @@ func (w const *Window) Backend() u32 {
 	return w.backend
 }
 
-func (w const *Window) PixelSize() (u32, u32) with Unsafe {
+func (w const *Window) PixelSize() (u32, u32) with FFI {
 	var rc winRect
-	unsafe {
+	{
 		if w.hwnd != 0 {
 			_ = winGetClientRect(w.hwnd, &rc)
 		}
@@ -277,10 +277,10 @@ func emitXInputBit(q *eventQueue, prev u16, cur u16, bit u16, pad u32) {
 	}
 }
 
-func (w *Window) pollXInput() with Unsafe {
+func (w *Window) pollXInput() with FFI {
 	var xs xinputState
 	got := false
-	unsafe {
+	{
 		if w.padActive {
 			if xinputGetState(w.padIdx, &xs) == 0 {
 				got = true
@@ -340,11 +340,11 @@ func (w *Window) pollXInput() with Unsafe {
 	}
 }
 
-func (w *Window) PollEvent(out *Event) bool with Unsafe {
+func (w *Window) PollEvent(out *Event) bool with FFI {
 	if w.queue.pop(out) {
 		return true
 	}
-	unsafe {
+	{
 		var msg winMsg
 		for step := u32(0); step < 64 && winPeekMessage(&msg, 0, 0, 0, pmRemove) != 0; step++ {
 			if msg.message == wmQuit {
@@ -386,17 +386,17 @@ func (w *Window) PollEvent(out *Event) bool with Unsafe {
 	return w.queue.pop(out)
 }
 
-func (w *Window) VulkanExtensions(outCount *u32) u64 with Unsafe {
-	unsafe {
+func (w *Window) VulkanExtensions(outCount *u32) u64 with FFI {
+	{
 		winVkExtNames[0] = cstr("VK_KHR_surface")
 		winVkExtNames[1] = cstr("VK_KHR_win32_surface")
 		*outCount = 2
-		return ptrAddr(&winVkExtNames[0])
+		return ffiPtr(&winVkExtNames[0])
 	}
 }
 
-func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with Unsafe {
-	unsafe {
+func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool with FFI {
+	{
 		hinst := winGetModuleHandle(0)
 		ci := vkWin32SurfaceCreateInfoKHR{
 			sType:     vkStructureTypeWin32SurfaceCI,
@@ -407,8 +407,8 @@ func (w const *Window) CreateVulkanSurface(instance u64, outSurface *u64) bool w
 	}
 }
 
-func DestroyVulkanSurface(instance u64, surface u64) with Unsafe {
-	unsafe {
+func DestroyVulkanSurface(instance u64, surface u64) with FFI {
+	{
 		vkDestroySurfaceKHR(instance, surface, 0)
 	}
 }

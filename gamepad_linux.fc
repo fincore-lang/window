@@ -1,6 +1,6 @@
 // Linux gamepad backend via direct kernel joystick interface (/dev/input/js0).
 // Zero external libraries required (uses standard open/read/close/poll).
-package window on linux with Unsafe, Globals
+package window on linux with FFI, Globals
 
 const (
 	jsORdOnlyNonBlock i32 = 2048 // O_RDONLY (0) | O_NONBLOCK (0x800)
@@ -26,10 +26,10 @@ type linuxPollFd struct {
 	revents i16
 }
 
-extern "open" func cOpen(path u64, flags i32) i32
-extern "read" func cRead(fd i32, buf u64, count usize) i64
-extern "close" func cClose(fd i32) i32
-extern "poll" func cPoll(fds *linuxPollFd, nfds u64, timeout i32) i32
+extern "open" func cOpen(path u64, flags i32) i32 with FFI
+extern "read" func cRead(fd i32, buf u64, count usize) i64 with FFI
+extern "close" func cClose(fd i32) i32 with FFI
+extern "poll" func cPoll(fds *linuxPollFd, nfds u64, timeout i32) i32 with FFI
 
 type linuxGamepad struct {
 	fd         i32
@@ -49,8 +49,8 @@ func (g *linuxGamepad) init() {
 	g.retryTick = 0
 }
 
-func (g *linuxGamepad) close() with Unsafe {
-	unsafe {
+func (g *linuxGamepad) close() with FFI {
+	{
 		if g.fd >= 0 {
 			_ = cClose(g.fd)
 			g.fd = -1
@@ -66,8 +66,8 @@ func (g *linuxGamepad) close() with Unsafe {
 	g.hatDown = false
 }
 
-func (g *linuxGamepad) tryOpen() with Unsafe {
-	unsafe {
+func (g *linuxGamepad) tryOpen() with FFI {
+	{
 		fd := cOpen(cstr("/dev/input/js0"), jsORdOnlyNonBlock)
 		if fd < 0 {
 			fd = cOpen(cstr("/dev/input/js1"), jsORdOnlyNonBlock)
@@ -130,7 +130,7 @@ func emitPadEdge(q *eventQueue, pad u32, prev *bool, now bool) {
 	}
 }
 
-func (g *linuxGamepad) poll(q *eventQueue) with Unsafe {
+func (g *linuxGamepad) poll(q *eventQueue) with FFI {
 	if g.fd < 0 {
 		if g.retryTick == 0 {
 			g.tryOpen()
@@ -144,7 +144,7 @@ func (g *linuxGamepad) poll(q *eventQueue) with Unsafe {
 		}
 	}
 
-	unsafe {
+	{
 		pfd := linuxPollFd{fd: g.fd, events: 1, revents: 0}
 		pr := cPoll(&pfd, 1, 0)
 		if pr > 0 && (pfd.revents&jsPollHupErr) != 0 {
@@ -157,7 +157,7 @@ func (g *linuxGamepad) poll(q *eventQueue) with Unsafe {
 
 		var ev jsEvent
 		for iter := u32(0); iter < 64; iter++ {
-			n := cRead(g.fd, ptrAddr(&ev), 8)
+			n := cRead(g.fd, ffiPtr(&ev), 8)
 			if n != 8 {
 				break
 			}
