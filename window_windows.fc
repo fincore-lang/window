@@ -88,7 +88,7 @@ extern "user32$AdjustWindowRect" func winAdjustWindowRect(rc *winRect, style u32
 extern "user32$CreateWindowExA" func winCreateWindowEx(
 	exStyle u32,
 	className u64,
-	windowName u64,
+	windowName const *[256]byte,
 	style u32,
 	x i32,
 	y i32,
@@ -201,7 +201,7 @@ func (w *Window) Open(title string, width i32, height i32) bool with FFI {
 		w.hwnd = winCreateWindowEx(
 			0,
 			clsName,
-			ffiPtr(&titleBuf[0]),
+			&titleBuf,
 			wsOverlappedWindow|wsVisible,
 			cwUseDefault,
 			cwUseDefault,

@@ -9,7 +9,8 @@ package window on linux with FFI, Globals
 
 extern "getenv" func cGetenv(name u64) u64 with FFI
 extern "strcmp" func cStrcmp(a u64, b u64) i32 with FFI
-extern "free" func cFree(ptr u64) with FFI
+extern "free" func cFreeAtomReply(ptr *xcbAtomReply) with FFI
+extern "free" func cFreeXcbEvent(ptr *xcbGenericEvent) with FFI
 
 // Wayland client core (libwayland-client.so.0)
 extern "wl_display_connect" func wlDisplayConnect(name u64) u64 with FFI
@@ -21,8 +22,9 @@ extern "wl_display_prepare_read" func wlDisplayPrepareRead(dpy u64) i32 with FFI
 extern "wl_display_read_events" func wlDisplayReadEvents(dpy u64) i32 with FFI
 extern "wl_display_cancel_read" func wlDisplayCancelRead(dpy u64) with FFI
 extern "wl_display_get_fd" func wlDisplayGetFd(dpy u64) i32 with FFI
-extern "wl_proxy_add_dispatcher" func wlProxyAddDispatcher(proxy u64, dispatcher u64, impl u64, data u64) i32 with FFI
-extern "wl_proxy_marshal_array_flags" func wlProxyMarshalArrayFlags(proxy u64, opcode u32, iface u64, version u32, flags u32, args u64) u64 with FFI
+extern "wl_proxy_add_dispatcher" func wlProxyAddDispatcher(proxy u64, dispatcher u64, impl *Window, data *Window) i32 with FFI
+extern "wl_proxy_marshal_array_flags" func wlProxyMarshalArrayFlags(proxy u64, opcode u32, iface u64, version u32, flags u32, args const *u64) u64 with FFI
+extern "wl_proxy_marshal_array_flags" func wlProxyMarshalNewObj(proxy u64, opcode u32, iface const *wlInterface, version u32, flags u32, args const *u64) u64 with FFI
 extern "wl_proxy_destroy" func wlProxyDestroy(proxy u64) with FFI
 
 // X11 / XCB (libxcb.so.1)
@@ -45,7 +47,7 @@ extern "xcb_create_window" func xcbCreateWindow(
 	winClass u16,
 	visual u32,
 	valueMask u32,
-	valueList u64,
+	valueList const *u32,
 ) u32 with FFI
 extern "xcb_map_window" func xcbMapWindow(conn u64, wid u32) u32 with FFI
 extern "xcb_destroy_window" func xcbDestroyWindow(conn u64, wid u32) u32 with FFI
@@ -62,6 +64,16 @@ extern "xcb_change_property" func xcbChangeProperty(
 	format u8,
 	dataLen u32,
 	data u64,
+) u32 with FFI
+extern "xcb_change_property" func xcbChangePropertyU32(
+	conn u64,
+	mode u8,
+	wid u32,
+	prop u32,
+	typ u32,
+	format u8 where format == 32,
+	dataLen u32 where dataLen == 1,
+	data const *u32,
 ) u32 with FFI
 
 // Vulkan surface creation (libvulkan.so.1)
@@ -443,7 +455,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 					bindArgs[1] = wlCompositorIface.name
 					bindArgs[2] = u64(bv)
 					bindArgs[3] = 0
-					w.wlCompositor = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ffiPtr(&wlCompositorIface), bv, 0, ffiPtr(&bindArgs[0]))
+					w.wlCompositor = wlProxyMarshalNewObj(w.wlRegistry, 0, &wlCompositorIface, bv, 0, &bindArgs[0])
 				} else if cStrcmp(ifaceName, cstr("xdg_wm_base")) == 0 {
 					bv := ver
 					if bv > 2 {
@@ -454,7 +466,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 					bindArgs[1] = xdgWmBaseIface.name
 					bindArgs[2] = u64(bv)
 					bindArgs[3] = 0
-					w.xdgWmBase = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ffiPtr(&xdgWmBaseIface), bv, 0, ffiPtr(&bindArgs[0]))
+					w.xdgWmBase = wlProxyMarshalNewObj(w.wlRegistry, 0, &xdgWmBaseIface, bv, 0, &bindArgs[0])
 				} else if cStrcmp(ifaceName, cstr("wl_seat")) == 0 {
 					bv := ver
 					if bv > 5 {
@@ -465,7 +477,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 					bindArgs[1] = wlSeatIface.name
 					bindArgs[2] = u64(bv)
 					bindArgs[3] = 0
-					w.wlSeat = wlProxyMarshalArrayFlags(w.wlRegistry, 0, ffiPtr(&wlSeatIface), bv, 0, ffiPtr(&bindArgs[0]))
+					w.wlSeat = wlProxyMarshalNewObj(w.wlRegistry, 0, &wlSeatIface, bv, 0, &bindArgs[0])
 				}
 			}
 			return 0
@@ -476,7 +488,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 				// ping(serial: u32) -> pong(serial)
 				var pongArgs [1]u64
 				pongArgs[0] = args[0]
-				_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 3, 0, 2, 0, ffiPtr(&pongArgs[0]))
+				_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 3, 0, 2, 0, &pongArgs[0])
 			}
 			return 0
 		}
@@ -486,7 +498,7 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 				// configure(serial: u32) -> ack_configure(serial)
 				var ackArgs [1]u64
 				ackArgs[0] = args[0]
-				_ = wlProxyMarshalArrayFlags(w.xdgSurface, 4, 0, 2, 0, ffiPtr(&ackArgs[0]))
+				_ = wlProxyMarshalArrayFlags(w.xdgSurface, 4, 0, 2, 0, &ackArgs[0])
 				w.wlConfigured = true
 				if w.pendingW > 0 && w.pendingH > 0 {
 					if w.pendingW != w.width || w.pendingH != w.height {
@@ -524,9 +536,9 @@ exportc func wlDispatch(w *Window, target u64, opcode u32, msg u64, args *[8]u64
 				if (caps&2) != 0 && w.wlKeyboard == 0 {
 					var kbArgs [1]u64
 					kbArgs[0] = 0
-					w.wlKeyboard = wlProxyMarshalArrayFlags(w.wlSeat, 1, ffiPtr(&wlKeyboardIface), 5, 0, ffiPtr(&kbArgs[0]))
+					w.wlKeyboard = wlProxyMarshalNewObj(w.wlSeat, 1, &wlKeyboardIface, 5, 0, &kbArgs[0])
 					if w.wlKeyboard != 0 {
-						_ = wlProxyAddDispatcher(w.wlKeyboard, cFuncPtr(wlDispatch), ffiPtr(w), ffiPtr(w))
+						_ = wlProxyAddDispatcher(w.wlKeyboard, cFuncPtr(wlDispatch), w, w)
 					}
 				}
 			}
@@ -570,18 +582,17 @@ func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with FFI
 			return false
 		}
 
-		selfAddr := ffiPtr(w)
 		dispFn := cFuncPtr(wlDispatch)
 
 		// 1. wl_display.get_registry (opcode 1)
 		var regArgs [1]u64
 		regArgs[0] = 0
-		w.wlRegistry = wlProxyMarshalArrayFlags(w.wlDisplay, 1, ffiPtr(&wlRegistryIface), 1, 0, ffiPtr(&regArgs[0]))
+		w.wlRegistry = wlProxyMarshalNewObj(w.wlDisplay, 1, &wlRegistryIface, 1, 0, &regArgs[0])
 		if w.wlRegistry == 0 {
 			w.closeWayland()
 			return false
 		}
-		_ = wlProxyAddDispatcher(w.wlRegistry, dispFn, selfAddr, selfAddr)
+		_ = wlProxyAddDispatcher(w.wlRegistry, dispFn, w, w)
 		_ = wlDisplayRoundtrip(w.wlDisplay)
 
 		if w.wlCompositor == 0 || w.xdgWmBase == 0 {
@@ -589,15 +600,15 @@ func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with FFI
 			return false
 		}
 
-		_ = wlProxyAddDispatcher(w.xdgWmBase, dispFn, selfAddr, selfAddr)
+		_ = wlProxyAddDispatcher(w.xdgWmBase, dispFn, w, w)
 		if w.wlSeat != 0 {
-			_ = wlProxyAddDispatcher(w.wlSeat, dispFn, selfAddr, selfAddr)
+			_ = wlProxyAddDispatcher(w.wlSeat, dispFn, w, w)
 		}
 
 		// 2. wl_compositor.create_surface (opcode 0)
 		var surfArgs [1]u64
 		surfArgs[0] = 0
-		w.wlSurface = wlProxyMarshalArrayFlags(w.wlCompositor, 0, ffiPtr(&wlSurfaceIface), 4, 0, ffiPtr(&surfArgs[0]))
+		w.wlSurface = wlProxyMarshalNewObj(w.wlCompositor, 0, &wlSurfaceIface, 4, 0, &surfArgs[0])
 		if w.wlSurface == 0 {
 			w.closeWayland()
 			return false
@@ -607,36 +618,36 @@ func (w *Window) openWayland(titleCStr u64, width i32, height i32) bool with FFI
 		var xsArgs [2]u64
 		xsArgs[0] = 0
 		xsArgs[1] = w.wlSurface
-		w.xdgSurface = wlProxyMarshalArrayFlags(w.xdgWmBase, 2, ffiPtr(&xdgSurfaceIface), 2, 0, ffiPtr(&xsArgs[0]))
+		w.xdgSurface = wlProxyMarshalNewObj(w.xdgWmBase, 2, &xdgSurfaceIface, 2, 0, &xsArgs[0])
 		if w.xdgSurface == 0 {
 			w.closeWayland()
 			return false
 		}
-		_ = wlProxyAddDispatcher(w.xdgSurface, dispFn, selfAddr, selfAddr)
+		_ = wlProxyAddDispatcher(w.xdgSurface, dispFn, w, w)
 
 		// 4. xdg_surface.get_toplevel (opcode 1)
 		var tlArgs [1]u64
 		tlArgs[0] = 0
-		w.xdgToplevel = wlProxyMarshalArrayFlags(w.xdgSurface, 1, ffiPtr(&xdgToplevelIface), 2, 0, ffiPtr(&tlArgs[0]))
+		w.xdgToplevel = wlProxyMarshalNewObj(w.xdgSurface, 1, &xdgToplevelIface, 2, 0, &tlArgs[0])
 		if w.xdgToplevel == 0 {
 			w.closeWayland()
 			return false
 		}
-		_ = wlProxyAddDispatcher(w.xdgToplevel, dispFn, selfAddr, selfAddr)
+		_ = wlProxyAddDispatcher(w.xdgToplevel, dispFn, w, w)
 
 		// 5. Set title & app_id
 		var titleArgs [1]u64
 		titleArgs[0] = titleCStr
-		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 2, 0, 2, 0, ffiPtr(&titleArgs[0]))
+		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 2, 0, 2, 0, &titleArgs[0])
 		var appArgs [1]u64
 		appArgs[0] = cstr("fincore")
-		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 3, 0, 2, 0, ffiPtr(&appArgs[0]))
+		_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 3, 0, 2, 0, &appArgs[0])
 
 		// 6. Commit surface & roundtrip to get initial configure + seat capabilities
 		var emptyArgs [1]u64
-		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, ffiPtr(&emptyArgs[0]))
+		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, &emptyArgs[0])
 		_ = wlDisplayRoundtrip(w.wlDisplay)
-		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, ffiPtr(&emptyArgs[0]))
+		_ = wlProxyMarshalArrayFlags(w.wlSurface, 6, 0, 4, 0, &emptyArgs[0])
 		_ = wlDisplayFlush(w.wlDisplay)
 
 		w.backend = BackendWayland
@@ -654,27 +665,27 @@ func (w *Window) closeWayland() with FFI {
 	{
 		var emptyArgs [1]u64
 		if w.wlKeyboard != 0 {
-			_ = wlProxyMarshalArrayFlags(w.wlKeyboard, 0, 0, 5, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.wlKeyboard, 0, 0, 5, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.wlKeyboard = 0
 		}
 		if w.wlSeat != 0 {
-			_ = wlProxyMarshalArrayFlags(w.wlSeat, 3, 0, 5, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.wlSeat, 3, 0, 5, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.wlSeat = 0
 		}
 		if w.xdgToplevel != 0 {
-			_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 0, 0, 2, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.xdgToplevel, 0, 0, 2, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.xdgToplevel = 0
 		}
 		if w.xdgSurface != 0 {
-			_ = wlProxyMarshalArrayFlags(w.xdgSurface, 0, 0, 2, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.xdgSurface, 0, 0, 2, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.xdgSurface = 0
 		}
 		if w.wlSurface != 0 {
-			_ = wlProxyMarshalArrayFlags(w.wlSurface, 0, 0, 4, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.wlSurface, 0, 0, 4, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.wlSurface = 0
 		}
 		if w.xdgWmBase != 0 {
-			_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 0, 0, 2, wlMarshalFlagDestroy, ffiPtr(&emptyArgs[0]))
+			_ = wlProxyMarshalArrayFlags(w.xdgWmBase, 0, 0, 2, wlMarshalFlagDestroy, &emptyArgs[0])
 			w.xdgWmBase = 0
 		}
 		if w.wlCompositor != 0 {
@@ -700,7 +711,7 @@ func xcbGetAtom(conn u64, name u64, nameLen u16) u32 with FFI {
 			return 0
 		}
 		atom := rep.atom
-		cFree(ffiPtr(rep))
+		cFreeAtomReply(rep)
 		return atom
 	}
 }
@@ -738,7 +749,7 @@ func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) boo
 			xcbWinClassInputOut,
 			scr.rootVisual,
 			xcbCwEventMask,
-			ffiPtr(&evMask),
+			&evMask,
 		)
 
 		// Set window title (WM_NAME)
@@ -751,7 +762,7 @@ func (w *Window) openX11(titleCStr u64, titleLen u32, width i32, height i32) boo
 		w.xcbWmDelete = xcbGetAtom(w.xcbConn, cstr("WM_DELETE_WINDOW"), 16)
 		if wmProto != 0 && w.xcbWmDelete != 0 {
 			delAtom := w.xcbWmDelete
-			_ = xcbChangeProperty(w.xcbConn, xcbPropModeReplace, w.xcbWindow, wmProto, xcbAtomAtom, 32, 1, ffiPtr(&delAtom))
+			_ = xcbChangePropertyU32(w.xcbConn, xcbPropModeReplace, w.xcbWindow, wmProto, xcbAtomAtom, 32, 1, &delAtom)
 		}
 
 		_ = xcbMapWindow(w.xcbConn, w.xcbWindow)
@@ -895,7 +906,7 @@ func (w *Window) pumpX11() with FFI {
 					w.queue.push(Event{Kind: EventQuit})
 				}
 			}
-			cFree(ffiPtr(ev))
+			cFreeXcbEvent(ev)
 		}
 	}
 }
